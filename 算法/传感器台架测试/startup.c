@@ -3,8 +3,16 @@
 
 enum { SRAM_TOP = 0x20005000u, CORE_VECTORS = 16 };
 
+#if defined(__APPLE__)
+#define VECTOR_SECTION "__VECTORS,__isr_vector"
 extern uint8_t bss_start[] __asm__("section$start$__DATA$__bss");
 extern uint8_t bss_end[] __asm__("section$end$__DATA$__bss");
+#else
+#define VECTOR_SECTION ".isr_vector"
+extern uint8_t bss_start[], bss_end[];
+extern uint8_t data_start[], data_end[];
+extern const uint8_t data_load[];
+#endif
 int main(void);
 void SysTick_Handler(void);
 void EXTI1_IRQHandler(void);
@@ -23,6 +31,12 @@ void *memset(void *dest, int value, size_t count)
 
 void Reset_Handler(void)
 {
+#if !defined(__APPLE__)
+    const uint8_t *source = data_load;
+    for (uintptr_t address = (uintptr_t)data_start; address < (uintptr_t)data_end; ++address) {
+        *(volatile uint8_t *)address = *source++;
+    }
+#endif
     for (uintptr_t address = (uintptr_t)bss_start; address < (uintptr_t)bss_end; ++address) {
         *(volatile uint8_t *)address = 0u;
     }
@@ -40,7 +54,7 @@ static void Default_Handler(void)
     }
 }
 
-__attribute__((section("__VECTORS,__isr_vector"), used))
+__attribute__((section(VECTOR_SECTION), used))
 const uintptr_t vector_table[CORE_VECTORS + 43] = {
     [0] = SRAM_TOP,
     [1] = (uintptr_t)Reset_Handler,

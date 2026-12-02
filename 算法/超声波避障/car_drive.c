@@ -6,7 +6,8 @@ enum {
     CONTROL_DEADLINE_MS = 80,
     ENCODER_CHECK_MS = 520,
     ENCODER_MIN_SPEED_MM_S = 45,
-    ENCODER_PROGRESS_MM = 5
+    ENCODER_PROGRESS_MM = 5,
+    ENCODER_MAX_PLAUSIBLE_MM_S = 750
 };
 
 const CarDriveConfig CAR_DEFAULT_DRIVE_CONFIG = {0, 0, 151, 550};
@@ -42,14 +43,21 @@ static int32_t read_wheel(CarWheel *wheel, int32_t count, uint16_t counts_per_tu
     const int32_t delta = (int32_t)((uint32_t)count - (uint32_t)wheel->prev_count);
     const int32_t total = (int32_t)((uint32_t)count - (uint32_t)wheel->start_count);
     wheel->prev_count = count;
-    const int32_t sample = (int32_t)((int64_t)delta * circumference_mm * 1000 /
-                                      ((int32_t)counts_per_turn * (int32_t)elapsed_ms));
-    wheel->speed_mm_s = (2 * wheel->speed_mm_s + clip(sample, -3000, 3000)) / 3;
+    const int64_t sample = (int64_t)delta * circumference_mm * 1000 /
+                           ((int32_t)counts_per_turn * (int32_t)elapsed_ms);
+    wheel->implausible_speed = sample < -ENCODER_MAX_PLAUSIBLE_MM_S ||
+                               sample > ENCODER_MAX_PLAUSIBLE_MM_S;
+    if (!wheel->implausible_speed) {
+        wheel->speed_mm_s = (2 * wheel->speed_mm_s + (int32_t)sample) / 3;
+    }
     return (int32_t)((int64_t)total * circumference_mm / counts_per_turn);
 }
 
 static bool encoder_fault(CarWheel *wheel, int32_t travel_mm, uint32_t now_ms)
 {
+    if (wheel->implausible_speed) {
+        return true;
+    }
     if (wheel->direction == 0 || now_ms - wheel->check_start_ms < ENCODER_CHECK_MS) {
         return false;
     }

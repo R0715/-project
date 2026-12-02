@@ -3,6 +3,13 @@
 
 #include <stdint.h>
 
+/* The bare-board Wheeltec motor harness occupies the R08 right-sonar pins. */
+#define MOTOR_PINOUT_R08 1
+#define MOTOR_PINOUT_WHEELTEC 2
+#ifndef MOTOR_PINOUT
+#define MOTOR_PINOUT MOTOR_PINOUT_R08
+#endif
+
 /* Initialize motor outputs and encoder counters. Start with both motors stopped. */
 void Motor_Init(void);
 

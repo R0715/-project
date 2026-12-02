@@ -46,10 +46,12 @@ if (!r08_avoidance_init(&CAR_DEFAULT_CONFIG, &wheels, HAL_GetTick())) {
 }
 
 /* 在主循环内，建议每 1 ms 或更快调用。 */
-r08_avoidance_poll(HAL_GetTick(), r08_gray_mask(true, true));
+r08_avoidance_poll(HAL_GetTick(), r08_gray_mask(false, true));
 ```
 
-`r08_gray_mask(true, true)` 表示黑色输出高电平、CH1 物理位置最左。用实物确认两个参数。已有灰度读取时，可直接传入其位掩码，约定 bit 0 对应车左、黑色为 1。主循环由本模块统一下发电机命令。超声波轮询只在发 Trig 时短暂忙等约 12 µs，测回波期间可继续执行主循环。
+`r08_gray_mask(false, true)` 表示黑色输出低电平、CH1 物理位置最左。台架实测全白为高电平、全黑为低电平，CH1 的物理位置仍需上车核对。已有灰度读取时，可直接传入其位掩码，约定 bit 0 对应车左、黑色为 1。主循环由本模块统一下发电机命令。超声波轮询只在发 Trig 时短暂忙等约 12 µs，测回波期间可继续执行主循环。
+
+使用 [电机联调驱动](../电机联调/README.md) 时，整车选择 `MOTOR_PINOUT_R08`，并在接线、轮向和编码器计数标定完成后显式调用 `Motor_Arm()`。轮趣裸板配置的 PB0/PB1 用于电机 PWM，和右超声冲突，编译三路测距程序时会报错。
 
 在 `stm32f1xx_it.c` 引入 `r08_avoidance.h`，把下面的调用放到对应中断函数的用户代码区。如工程里还没有对应函数，再添加函数。共享中断其余引脚仍由原处理代码负责。
 

@@ -1,5 +1,10 @@
 #include "r08_avoidance.h"
+#include "../motor.h"
 #include "stm32f1xx.h"
+
+#if MOTOR_PINOUT == MOTOR_PINOUT_WHEELTEC
+#error "Wheeltec harness uses PB0/PB1 for motor PWM. Build three-sonar firmware with R08 pinout."
+#endif
 
 enum {
     TRIG_PULSE_US = 12,

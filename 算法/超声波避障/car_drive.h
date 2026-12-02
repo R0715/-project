@@ -18,6 +18,7 @@ typedef struct {
     int32_t check_start_mm;
     uint32_t check_start_ms;
     int8_t direction;
+    bool implausible_speed;
 } CarWheel;
 
 typedef struct {

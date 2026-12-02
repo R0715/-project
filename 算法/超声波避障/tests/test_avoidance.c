@@ -200,6 +200,16 @@ static void test_drive_adapter(void)
         car_drive_step(&drive, ms, 0x18);
     }
     assert(motor_braked && drive.controller.stop_reason == STOP_ENCODER);
+
+    car_drive_init(&drive, &CAR_DEFAULT_CONFIG, &config, 0);
+    clear_ranges(&drive.controller, 10);
+    car_drive_step(&drive, 10, 0x18);
+    assert(!motor_braked);
+    encoder_right -= 100;  /* Near the PWM frequency in the 12% bench report. */
+    car_drive_step(&drive, 20, 0x18);
+    assert(motor_braked && drive.controller.stop_reason == STOP_ENCODER);
+    car_drive_step(&drive, 30, 0x18);
+    assert(motor_braked && drive.controller.state == CAR_STOPPED);
 }
 
 int main(void)
