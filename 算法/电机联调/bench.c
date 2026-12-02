@@ -54,6 +54,8 @@ static volatile bool moving;
 static volatile PulseResult pending_result;
 static Feedback initial_feedback;
 static Feedback last_feedback;
+static uint8_t previous_phase_a, previous_phase_b;
+static uint8_t phase_flips_a, phase_flips_b;
 static uint32_t last_feedback_ms;
 static PulseSide pulse_side;
 static uint32_t armed_ms;
@@ -140,6 +142,14 @@ static void report_levels(uint8_t level)
 {
     uart_put((level & 1u) != 0u ? '1' : '0');
     uart_put((level & 2u) != 0u ? '1' : '0');
+}
+
+static void observe_phases(MotorFeedback raw)
+{
+    phase_flips_a |= (uint8_t)(previous_phase_a ^ raw.level_a);
+    phase_flips_b |= (uint8_t)(previous_phase_b ^ raw.level_b);
+    previous_phase_a = raw.level_a;
+    previous_phase_b = raw.level_b;
 }
 
 static void report_feedback(const Feedback *feedback)
@@ -268,7 +278,15 @@ static void handle_command(uint8_t command)
         break;
     case 'e': {
         const Feedback current = feedback_read();
+        observe_phases(current.raw);
         report_feedback(&current);
+        uart_text("phase flips since last e: A=");
+        report_levels(phase_flips_a);
+        uart_text(" B=");
+        report_levels(phase_flips_b);
+        uart_text("\r\n");
+        phase_flips_a = 0;
+        phase_flips_b = 0;
         break;
     }
     default:
@@ -304,6 +322,8 @@ int main(void)
     uart_text("Disconnect motor power when verifying pinout and driver-input waveforms.\r\n");
 
     last_feedback = feedback_read();
+    previous_phase_a = last_feedback.raw.level_a;
+    previous_phase_b = last_feedback.raw.level_b;
     for (;;) {
         /* Keep the all-stop path live while reporting diagnostic information. */
         const uint32_t irq_mask = __get_PRIMASK();
@@ -314,6 +334,7 @@ int main(void)
         if (result != RESULT_NONE) {
             report_done(result);
         }
+        observe_phases(Motor_ReadFeedback());
         supervise_feedback();
         receive_command();
     }

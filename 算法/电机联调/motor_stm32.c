@@ -4,6 +4,9 @@
 #if MOTOR_PWM_LIMIT < 1 || MOTOR_PWM_LIMIT > 1000
 #error "MOTOR_PWM_LIMIT must be in the range 1 to 1000"
 #endif
+#if MOTOR_PINOUT == MOTOR_PINOUT_WHEELTEC && MOTOR_PWM_LIMIT > 400
+#error "Wheeltec bare-board PWM is limited to 400 per mille"
+#endif
 #if MOTOR_SLOW_DECAY != 0 && MOTOR_SLOW_DECAY != 1
 #error "MOTOR_SLOW_DECAY must be 0 or 1"
 #endif
@@ -98,8 +101,8 @@ static void encoder_setup(const Encoder *encoder)
     timer->DIER = 0;
     timer->PSC = 0;
     timer->ARR = UINT16_MAX;
-    /* Both direct timer inputs, with identical digital filters. */
-    timer->CCMR1 = 0x4141u;
+    /* Both direct timer inputs. ICxF=0x8 needs six samples at fDTS/8. */
+    timer->CCMR1 = 0x8181u;
     timer->CCER = TIM_CCER_CC1E | TIM_CCER_CC2E;
     timer->SMCR = TIM_SMCR_SMS_0 | TIM_SMCR_SMS_1; /* Quadrature x4. */
     timer->EGR = TIM_EGR_UG;

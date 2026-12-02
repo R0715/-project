@@ -9,11 +9,15 @@
 #endif
 
 #ifndef MOTOR_PWM_LIMIT
+#if MOTOR_PINOUT == MOTOR_PINOUT_WHEELTEC
+#define MOTOR_PWM_LIMIT 400
+#else
 #define MOTOR_PWM_LIMIT 1000
+#endif
 #endif
 
 #ifndef MOTOR_BRAKE_ON_STOP
-#define MOTOR_BRAKE_ON_STOP 1
+#define MOTOR_BRAKE_ON_STOP (MOTOR_PINOUT == MOTOR_PINOUT_R08)
 #endif
 
 typedef struct {

@@ -108,13 +108,21 @@ LineFollowResult line_follow_step(LineFollowState *state, const LineFollowConfig
     if (state->previous_sample_tracked && elapsed_ms > 0u && elapsed_ms <= 50u) {
         error_rate_mm_per_second = (error_mm - state->last_error_mm) * 1000.0f / (float)elapsed_ms;
     }
-    const float steering = config->kp * error_mm + config->kd * error_rate_mm_per_second;
     const uint8_t base = bounded_percent(config->base_percent, max_percent);
+    const uint8_t headroom = (uint8_t)(max_percent - base);
+    const float steering_limit = base < headroom ? base : headroom;
+    float steering = config->kp * error_mm + config->kd * error_rate_mm_per_second;
+    if (steering > steering_limit) {
+        steering = steering_limit;
+    } else if (steering < -steering_limit) {
+        steering = -steering_limit;
+    }
+    const int steering_percent = (int)(steering < 0.0f ? steering - 0.5f : steering + 0.5f);
 
     result.status = LINE_FOLLOW_TRACKING;
     result.error_mm = error_mm;
-    result.left_percent = bounded_percent(base + steering, max_percent);
-    result.right_percent = bounded_percent(base - steering, max_percent);
+    result.left_percent = (uint8_t)(base + steering_percent);
+    result.right_percent = (uint8_t)(base - steering_percent);
     state->has_line_history = true;
     state->previous_sample_tracked = true;
     state->last_error_mm = error_mm;

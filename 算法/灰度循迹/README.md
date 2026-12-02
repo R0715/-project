@@ -88,4 +88,6 @@ if (!line_follow_has_control) {
 3. 先在纵向的 20 mm 黑线上测试，避开起点横线。分别检查居中、偏左、偏右、瞬间离线和持续离线。居中时左右轮建议相同。黑线在车右时左轮建议更大。确认实物的左右轮方向、停车指令和超声优先级后，再低速落地。
 4. 初始参数为 `base_percent=24`、`max_percent=36`、`kp=0.45`、`kd=0`。从低速和比例控制开始，实测两轮能平稳起转后再调。车子来回摆动时优先降速或减小 `kp`，回线太慢再适当加大。`kd` 留待跑起来后补调。
 
+纠偏量在中心 PWM 两侧对称限幅。直行 12%、上限 15% 时，最大左右差为 15% 对 9%。需要转向时给 `base_percent` 上下各留余量。开环等 PWM 仍可能出现两轮转速差，整车应按实测编码器方向和每圈计数接入轮速闭环。
+
 烧录和调试用 STM32CubeIDE 配 ST-LINK V2。ST 官方安装包在 Apple Silicon Mac 上选 `STM32CubeIDE-McA`。使用 CubeIDE 2.x 新建并配置引脚时，STM32CubeMX 单独运行。 [STM32CubeIDE 安装](https://dev.st.com/stm32cube-docs/stm32cubeide/2.3.0/en/docs/markup/Installation_Guide/Installation_Guide_MacInstal.html) · [ST 的 CubeMX 工作流](https://community.st.com/stm32-software-tools-165/what-s-new-in-stm32cubeide-2-0-0-159478)
