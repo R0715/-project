@@ -4,6 +4,27 @@
 #include "stm32f1xx.h"
 #include "sys_tick.h"
 
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+#include "obstacle_avoidance.h"
+
+enum {
+    WHEEL_CIRCUMFERENCE_MM = 151,
+    MOTION_CHECK_MS = 500,
+    MOTION_MIN_MM = 4
+};
+
+static const uint16_t encoder_counts_left = PA6_ENCODER_LEFT_COUNTS;
+static const uint16_t encoder_counts_right = PA6_ENCODER_RIGHT_COUNTS;
+static ObstacleAvoidance avoidance;
+static bool avoidance_had_control;
+static int32_t start_left_counts, start_right_counts;
+static struct {
+    uint32_t since_ms;
+    int32_t left_mm, right_mm;
+    int8_t left_direction, right_direction;
+} avoidance_motion;
+#endif
+
 #if MOTOR_PINOUT != MOTOR_PINOUT_WHEELTEC
 #error "This firmware requires the PA6 motor pinout"
 #endif
@@ -91,7 +112,10 @@ _Static_assert(PROBE_PWM_PERCENT <= TRACK_MAX_PERCENT, "Probe PWM exceeds limit"
 
 typedef enum {
     WAITING, DRIVING, LINE_LOST, LINE_AMBIGUOUS, MOTOR_ERROR, ENCODER_RATE, CONTROL_TIMEOUT,
-    CORNER_TIMEOUT
+    CORNER_TIMEOUT,
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+    AVOIDANCE_ERROR,
+#endif
 } RunState;
 
 typedef enum { CORNER_NONE, CORNER_LEFT, CORNER_RIGHT } CornerDirection;
@@ -205,6 +229,11 @@ static bool line_is_centered(void)
 
 static void start_if_centered(uint32_t now)
 {
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+    if (encoder_counts_left == 0u || encoder_counts_right == 0u) {
+        return;
+    }
+#endif
     if (now < SENSOR_STARTUP_MS || !line_is_centered()) {
         centered_since_ms = 0;
         return;
@@ -221,6 +250,10 @@ static void start_if_centered(uint32_t now)
         return;
     }
     Encoder_GetCounts(&previous_left, &previous_right);
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+    start_left_counts = previous_left;
+    start_right_counts = previous_right;
+#endif
     last_encoder_ms = now;
     run_state = DRIVING;
 }
@@ -374,6 +407,129 @@ static bool line_ready_to_track(uint32_t now, bool valid_line)
     return false;
 }
 
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+static int32_t travel_mm(int32_t current, int32_t start, uint16_t per_turn)
+{
+    const uint32_t difference = (uint32_t)current - (uint32_t)start;
+    const int64_t counts = difference <= INT32_MAX ? (int64_t)difference :
+                           (int64_t)difference - (INT64_C(1) << 32);
+    const int64_t travel = counts * WHEEL_CIRCUMFERENCE_MM / per_turn;
+    if (travel > INT32_MAX) {
+        return INT32_MAX;
+    }
+    return travel < INT32_MIN ? INT32_MIN : (int32_t)travel;
+}
+
+static bool avoidance_motion_ok(const AvoidanceCommand *command, uint32_t now,
+                                int32_t left_mm, int32_t right_mm)
+{
+    const int8_t left_direction = command->left_pwm < 0 ? -1 : command->left_pwm > 0;
+    const int8_t right_direction = command->right_pwm < 0 ? -1 : command->right_pwm > 0;
+    if (left_direction != avoidance_motion.left_direction ||
+        right_direction != avoidance_motion.right_direction) {
+        avoidance_motion.left_direction = left_direction;
+        avoidance_motion.right_direction = right_direction;
+    } else if (now - avoidance_motion.since_ms < MOTION_CHECK_MS) {
+        return true;
+    } else if ((left_direction != 0 &&
+                left_direction * ((int64_t)left_mm - avoidance_motion.left_mm) < MOTION_MIN_MM) ||
+               (right_direction != 0 &&
+                right_direction * ((int64_t)right_mm - avoidance_motion.right_mm) < MOTION_MIN_MM)) {
+        return false;
+    }
+    avoidance_motion.since_ms = now;
+    avoidance_motion.left_mm = left_mm;
+    avoidance_motion.right_mm = right_mm;
+    return true;
+}
+
+static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_limit)
+{
+    check_encoders(now);
+    if (run_state != DRIVING) {
+        return false;
+    }
+    int32_t left, right;
+    Encoder_GetCounts(&left, &right);
+    const int32_t left_mm = travel_mm(left, start_left_counts, encoder_counts_left);
+    const int32_t right_mm = travel_mm(right, start_right_counts, encoder_counts_right);
+    const AvoidanceCommand command = obstacle_avoidance_step(&avoidance, now, left_mm, right_mm, &line);
+    if (avoidance.phase == AVOID_STOPPED) {
+        stop(AVOIDANCE_ERROR);
+        return false;
+    }
+    if (command.action == AVOID_DRIVE || command.action == AVOID_BRAKE) {
+        if (!avoidance_motion_ok(&command, now, left_mm, right_mm)) {
+            stop(ENCODER_RATE);
+            return false;
+        }
+        avoidance_had_control = true;
+        last_left_percent = 0u;
+        last_right_percent = 0u;
+        /* SysTick can stop the car immediately before this motor command. */
+        const uint32_t mask = __get_PRIMASK();
+        __disable_irq();
+        if (run_state == DRIVING) {
+            Motor_SetPWM(command.left_pwm, command.right_pwm);
+        }
+        __set_PRIMASK(mask);
+        return false;
+    }
+    if (avoidance_had_control || command.action == AVOID_RESUME_TRACK) {
+        configure_line_follow();
+        line = line_follow_step(&line_state, &config, raw, now);
+        avoidance_had_control = false;
+        avoidance_motion.left_direction = 0;
+        avoidance_motion.right_direction = 0;
+    }
+    if (command.action == AVOID_LIMIT_TRACK) {
+        *track_limit = command.track_pwm_limit;
+    }
+    return true;
+}
+
+static void report_avoidance(uint32_t now)
+{
+    static const char *const phase_names[] = {
+        "FOLLOW", "CHECK", "TURN_OUT", "SHIFT_OUT", "ALIGN", "PASS", "TURN_IN", "REJOIN", "STOPPED"
+    };
+    static const char *const fault_names[] = {
+        "-", "SONAR", "NO_SPACE", "MANEUVER_TIMEOUT", "LINE_TIMEOUT"
+    };
+    static const char *const sensor_labels[] = {" L=", " F=", " R="};
+    DebugUart_Write("AVOID=");
+    DebugUart_Write(phase_names[avoidance.phase]);
+    DebugUart_Write(" FAULT=");
+    DebugUart_Write(fault_names[avoidance.fault]);
+    if (avoidance.phase == AVOID_TURN_OUT || avoidance.phase == AVOID_TURN_IN) {
+        DebugUart_Write(" RADIUS=");
+        DebugUart_Number((int32_t)avoidance.radius_mm);
+    }
+    for (unsigned i = 0; i < sizeof sensor_labels / sizeof sensor_labels[0]; ++i) {
+        const AvoidanceRange *range = &avoidance.ranges[i];
+        DebugUart_Write(sensor_labels[i]);
+        if (!range->seen) {
+            DebugUart_Write("WAIT");
+        } else if (now - range->sample_ms > AVOIDANCE_RANGE_MAX_AGE_MS) {
+            DebugUart_Write("STALE");
+        } else if (!range->valid) {
+            DebugUart_Write("NO_ECHO");
+        } else if (range->mm == UINT16_MAX) {
+            DebugUart_Write("CLEAR");
+        } else {
+            DebugUart_Number((int32_t)range->mm);
+        }
+    }
+    int32_t left, right;
+    Encoder_GetCounts(&left, &right);
+    DebugUart_Write(" ENC=");
+    DebugUart_Number(left);
+    DebugUart_PutChar(',');
+    DebugUart_Number(right);
+    DebugUart_Write("\r\n");
+}
+#endif
+
 static void control_step(uint32_t now)
 {
     if (now - last_control_ms < SAMPLE_MS) {
@@ -391,6 +547,12 @@ static void control_step(uint32_t now)
     if (run_state != DRIVING) {
         return;
     }
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+    uint16_t track_limit = MOTOR_PWM_LIMIT;
+    if (!avoidance_allows_track(now, raw, &track_limit)) {
+        return;
+    }
+#endif
     const CornerDirection hint = wide_corner_hint(line.black_mask);
     const bool ambiguous = line.status == LINE_FOLLOW_AMBIGUOUS &&
         (hint == CORNER_NONE || (corner.direction != CORNER_NONE && corner.direction != hint));
@@ -415,7 +577,15 @@ static void control_step(uint32_t now)
         right = 0;
     }
 
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+    const uint8_t peak = left > right ? left : right;
+    if ((unsigned)peak * 10u > track_limit) {
+        left = (uint8_t)((unsigned)left * (track_limit / 10u) / peak);
+        right = (uint8_t)((unsigned)right * (track_limit / 10u) / peak);
+    }
+#else
     check_encoders(now);
+#endif
     set_drive_pwm(left, right);
 }
 
@@ -442,6 +612,9 @@ static void report_status(RunState state)
     case ENCODER_RATE: DebugUart_Write("STOP ENCODER_RATE\r\n"); break;
     case CONTROL_TIMEOUT: DebugUart_Write("STOP CONTROL_TIMEOUT\r\n"); break;
     case CORNER_TIMEOUT: DebugUart_Write("STOP CORNER_TIMEOUT\r\n"); break;
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+    case AVOIDANCE_ERROR: DebugUart_Write("STOP AVOIDANCE\r\n"); break;
+#endif
     }
     if (LINE_LOSS_PROBE_MS != 0 && state != WAITING && state != DRIVING && state != MOTOR_ERROR) {
         const uint8_t mask = stopped_black_mask;
@@ -464,8 +637,13 @@ int main(void)
         .swap_ab = false,
         .left_drive_sign = 1,
         .right_drive_sign = -1,
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+        .left_encoder_sign = PA6_ENCODER_LEFT_SIGN,
+        .right_encoder_sign = PA6_ENCODER_RIGHT_SIGN,
+#else
         .left_encoder_sign = 1,
         .right_encoder_sign = 1,
+#endif
     };
     DebugUart_Init(115200);
     if (!Motor_Configure(&wiring)) {
@@ -484,6 +662,20 @@ int main(void)
         }
     }
 
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+    obstacle_avoidance_reset(&avoidance);
+    if (!pa6_sonar_init()) {
+        DebugUart_Write("STOP SONAR_INIT\r\n");
+        for (;;) {
+            DebugUart_Poll();
+        }
+    }
+    if (encoder_counts_left == 0u || encoder_counts_right == 0u) {
+        DebugUart_Write("SONAR CHECK | MOTOR DISARMED\r\n");
+    } else {
+        DebugUart_Write("SONAR AVOIDANCE | PA6\r\n");
+    }
+#endif
     DebugUart_Write(CH1_IS_LEFT
         ? "PA6 CORNER LINE | CH1 LEFT" SAMPLE_BANNER LOSS_BANNER PROBE_BANNER WAIT_BANNER "\r\n"
         : "PA6 CORNER LINE | CH1 RIGHT" SAMPLE_BANNER LOSS_BANNER PROBE_BANNER WAIT_BANNER "\r\n");
@@ -493,6 +685,12 @@ int main(void)
     RecoveryPhase last_reported_recovery = RECOVERY_IDLE;
     for (;;) {
         const uint32_t now = SysTick_Millis();
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+        Pa6SonarReading reading;
+        if (pa6_sonar_poll(now, &reading)) {
+            obstacle_avoidance_record(&avoidance, &reading);
+        }
+#endif
         control_step(now);
         const RunState state = run_state;
         if (state != last_reported_state || corner.direction != last_reported_corner ||
@@ -503,6 +701,9 @@ int main(void)
             last_reported_corner = corner.direction;
             last_reported_recovery = recovery_phase;
             report_status(state);
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+            report_avoidance(now);
+#endif
         }
         DebugUart_Poll();
     }

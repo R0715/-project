@@ -1,0 +1,74 @@
+#ifndef OBSTACLE_AVOIDANCE_H
+#define OBSTACLE_AVOIDANCE_H
+
+#include "line_follow.h"
+#include "pa6_sonar.h"
+
+enum { AVOIDANCE_RANGE_MAX_AGE_MS = 260 };
+
+typedef enum {
+    AVOID_FOLLOW, AVOID_CHECK, AVOID_TURN_OUT, AVOID_SHIFT_OUT, AVOID_ALIGN,
+    AVOID_PASS, AVOID_TURN_IN, AVOID_REJOIN, AVOID_STOPPED
+} AvoidancePhase;
+
+typedef enum {
+    AVOID_NO_FAULT, AVOID_SONAR_FAULT, AVOID_NO_SPACE, AVOID_PHASE_TIMEOUT, AVOID_LINE_TIMEOUT
+} AvoidanceFault;
+
+typedef enum {
+    AVOID_USE_TRACK, AVOID_LIMIT_TRACK, AVOID_BRAKE, AVOID_DRIVE, AVOID_RESUME_TRACK
+} AvoidanceAction;
+
+typedef struct {
+    AvoidanceAction action;
+    int16_t left_pwm;
+    int16_t right_pwm;
+    uint16_t track_pwm_limit;
+} AvoidanceCommand;
+
+typedef struct {
+    uint16_t mm;
+    uint32_t sample_ms;
+    uint8_t near_count;
+    uint8_t clear_count;
+    bool seen;
+    bool valid;
+    bool blocked;
+} AvoidanceRange;
+
+typedef struct {
+    AvoidanceRange ranges[3]; /* Left, front, right. */
+    AvoidancePhase phase;
+    AvoidanceFault fault;
+    uint32_t phase_ms;
+    uint32_t last_step_ms;
+    uint32_t missing_since_ms;
+    int32_t entry_left_mm;
+    int32_t entry_right_mm;
+    int32_t pose_left_mm;
+    int32_t pose_right_mm;
+    int64_t entry_yaw_mm;
+    int64_t forward_scaled;
+    int64_t lateral_scaled;
+    uint16_t pass_mm;
+    uint16_t radius_mm;
+    int8_t side; /* -1 = left, +1 = right. */
+    uint8_t white_frames;
+    uint8_t centered_frames;
+    bool stepped;
+    bool missing;
+    bool left_line;
+} ObstacleAvoidance;
+
+/* Zero-initialize or reset once before enabling motion. */
+void obstacle_avoidance_reset(ObstacleAvoidance *avoidance);
+void obstacle_avoidance_record(ObstacleAvoidance *avoidance, const Pa6SonarReading *reading);
+
+/* Call once per gray frame, every 5 or 10 ms. Travel is signed cumulative mm, forward positive.
+ * DRIVE outputs signed per-mille PWM. LIMIT_TRACK preserves the follower's wheel ratio.
+ * RESUME_TRACK asks the caller to reset follower history before using the current gray frame. */
+AvoidanceCommand obstacle_avoidance_step(ObstacleAvoidance *avoidance, uint32_t now_ms,
+                                        int32_t left_mm, int32_t right_mm,
+                                        const LineFollowResult *line);
+
+#endif

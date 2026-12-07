@@ -62,3 +62,32 @@ python build.py --toolchain "<ARM GNU 工具目录>" --sample-ms 5 --loss-confir
 | 灰度 CH1–CH8 | PB10、PB11、PB8、PB9、PB5、PA5、PA12、PA15 |
 
 编码器接入 STM32 的信号需要符合 3.3 V 电平。
+
+## PA6 循迹＋三超声波避障
+
+以车头方向区分左右。V18 车架的中探头朝正前，左右各向外偏 30°。电机、编码器和灰度线保留上表接法。
+
+| 探头 | Trig | Echo（降到 3.3 V 逻辑电平后） |
+| --- | --- | --- |
+| 左 | PB12（H5-1） | PB13（H5-2） |
+| 中 | PB14（H5-3） | PB15（H5-4） |
+| 右 | PA2（H4-14） | PA3（H4-13） |
+
+排针号按[核心板引脚图](../../车架/6bd1e109c17e61f7364c131489eb21c7.png)，接前核对板上丝印。三路 HC-SR04 用 5 V 供电，与主控共地。5 V Echo 可用 1 kΩ 上臂、1.5 kΩ 下臂分压（对应约 3.0 V），已有电平转换的接口只转换一次。R08 的 J8 也连到 PA2/PA3，采用本接法时勿同时接入 RDK 串口。右轮现用的 PB0/PB1 继续接电机。
+
+若 R08 的 U2 空着，三路 Echo 都走外接分压。每路按 `Echo → 1 kΩ → STM32 输入点 → 1.5 kΩ → GND` 接，从电阻中点接上表 GPIO。J1/J2 的 Trig、5 V 和 GND 可照引脚图使用，Echo 改走核心板排针。J6 的编码器也经过 U2，PA6 版沿用上表的编码器直连接法。详见 [R08 载板引脚图](../../车架/最终方案/R08_ZCMBL_引脚图.pdf)。
+
+三路按前、左、前、右错峰触发，间隔 45 ms。先限速，连续两次近距读数触发刹车，极近距离立即刹车。停车后重新读三路，选择较空的一侧。切出和转回时根据前方及转向侧净空，可原地转、刹内轮转，或双轮前进走弧线。串口 `RADIUS` 是目标半径，单位 mm。转动途中发现净空变小就缩小半径或刹车，转动后变远的读数不会放宽本次半径。三路读数提供净空，障碍的后缘仍按尺寸上界和车尾余量计算。
+
+用编码器把弧线的前向、横向位移计入绕行路径，达到横移量后再回正，过障直行且前方和外侧开阔时基础 PWM 从 21.5% 提到 26%。接近障碍和回线仍低速。灰度连续五帧确认窄黑线居中后恢复原循迹。回波无效或过期时刹车，持续异常、转向或找线超时会锁定停车。半径、速度和绕行耗时仍需实车验证。
+
+先烧录[当前 CH1 左侧测距检查版](build/line_follow_auto_pa6_ch1_left_corner_200hz_loss15ms_probe3000ms_wait3000ms_avoidance_sonar_check.hex)。电机保持未使能，串口 115200、8N1 会输出 `L/F/R` 和 `ENC`。用硬纸板依次遮挡三个探头，核对距离和左右顺序，再测试空旷场地。`CLEAR` 是收到完整的超量程脉冲，`NO_ECHO` 是回波异常。若开阔处持续 `NO_ECHO`，先确认接线和探头的超量程输出行为。
+
+手转左右轮各若干整圈，读取 `ENC` 的变化，分别填写实测每圈计数的绝对值。朝车身前进方向转动时，计数增加填 `1`，减少填 `-1`。优先用实车带负载测出轮胎有效周长，代码暂用 151 mm。
+
+```text
+python build.py --sample-ms 5 --loss-confirm-ms 15 --loss-probe-ms 3000 --loss-wait-ms 3000 --with-avoidance
+python build.py --sample-ms 5 --loss-confirm-ms 15 --loss-probe-ms 3000 --loss-wait-ms 3000 --with-avoidance --encoder-left-counts <左轮每圈计数> --encoder-right-counts <右轮每圈计数> --encoder-left-sign=<左轮符号> --encoder-right-sign=<右轮符号>
+```
+
+两条命令均生成 CH1 左、右两版。当前实车取文件名含 `ch1_left` 的版本。加入计数和符号后生成 `_avoidance.hex`，架空验证轮向和刹车，再用赛道障碍物低速试左绕、右绕及回线。GitHub 参考见[三探头选择开阔侧](https://github.com/Rashid36016/Obstacle-Avoiding-Robot-3-Ultrasonic-Sensors/blob/main/Obstacle_Avoidance_Robot_1.ino)、[多探头错峰测距](https://github.com/eduherminio/NewPing/blob/master/examples/NewPing15Sensors/NewPing15Sensors.ino)和[循迹回线状态机](https://github.com/NirmalyaLenka/autonomous-line-follower-obstacle-avoidance/blob/main/docs/OBSTACLE_AVOIDANCE.md#4-state-machine)。

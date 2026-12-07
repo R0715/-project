@@ -4,6 +4,13 @@
 
 enum { SRAM_TOP = 0x20005000u, CORE_VECTORS = 16 };
 
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+#include "pa6_sonar.h"
+enum { VECTOR_COUNT = CORE_VECTORS + EXTI15_10_IRQn + 1 };
+#else
+enum { VECTOR_COUNT = CORE_VECTORS };
+#endif
+
 #if defined(__APPLE__)
 #define VECTOR_SECTION "__VECTORS,__isr_vector"
 extern uint8_t bss_start[] __asm__("section$start$__DATA$__bss");
@@ -94,7 +101,7 @@ static void Default_Handler(void)
 }
 
 __attribute__((section(VECTOR_SECTION), used))
-const uintptr_t vector_table[CORE_VECTORS] = {
+const uintptr_t vector_table[VECTOR_COUNT] = {
     [0] = SRAM_TOP,
     [1] = (uintptr_t)Reset_Handler,
     [2] = (uintptr_t)Default_Handler,
@@ -106,4 +113,8 @@ const uintptr_t vector_table[CORE_VECTORS] = {
     [12] = (uintptr_t)Default_Handler,
     [14] = (uintptr_t)Default_Handler,
     [15] = (uintptr_t)SysTick_Handler,
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+    [CORE_VECTORS + PA6_SONAR_EXTI3_IRQ] = (uintptr_t)EXTI3_IRQHandler,
+    [CORE_VECTORS + EXTI15_10_IRQn] = (uintptr_t)EXTI15_10_IRQHandler,
+#endif
 };
