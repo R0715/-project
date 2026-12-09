@@ -41,7 +41,7 @@ static const Encoder enc_b = {TIM4, GPIOB, 6, 7};
 /* R08 J5 方案 B (整排调头): J5-1(PA8)=BIN2, J5-2(PA0)=BIN1, J5-3(PA1)=AIN2, J5-4(PA11)=AIN1 */
 static const Bridge bridge_a = {{GPIOA, &TIM1->CCR4, TIM1, 11}, {GPIOA, &TIM2->CCR2, TIM2, 1}};
 static const Bridge bridge_b = {{GPIOA, &TIM2->CCR1, TIM2, 0}, {GPIOA, &TIM1->CCR1, TIM1, 8}};
-static const Encoder enc_a = {TIM3, GPIOB, 4, 5};
+static const Encoder enc_a = {TIM3, GPIOA, 6, 7};
 static const Encoder enc_b = {TIM4, GPIOB, 6, 7};
 #elif MOTOR_PINOUT == MOTOR_PINOUT_WHEELTEC
 #if WHEELTEC_AIN1_PA8
@@ -156,7 +156,11 @@ void Motor_Init(void)
     initialized = false;
     armed = false;
     if (!wiring_configured) {
-        wiring = (MotorWiring){MOTOR_PINOUT == MOTOR_PINOUT_WHEELTEC, 1, 1, 1, 1};
+        wiring = (MotorWiring){
+            MOTOR_PINOUT == MOTOR_PINOUT_WHEELTEC,
+            MOTOR_PINOUT == MOTOR_PINOUT_WHEELTEC,
+            1, 1, 1, 1
+        };
         wiring_configured = true;
     }
     RCC->APB2ENR |= RCC_APB2ENR_AFIOEN | RCC_APB2ENR_IOPAEN | RCC_APB2ENR_IOPBEN;
@@ -173,7 +177,7 @@ void Motor_Init(void)
     RCC->APB1ENR |= RCC_APB1ENR_TIM2EN | RCC_APB1ENR_TIM3EN | RCC_APB1ENR_TIM4EN;
     (void)RCC->APB1ENR;
     const uint32_t old_mapr = AFIO->MAPR;
-    const uint32_t remap = MOTOR_PINOUT == MOTOR_PINOUT_R08_FT ? AFIO_MAPR_TIM3_REMAP_PARTIAL : 0u;
+    const uint32_t remap = 0u;
     AFIO->MAPR = (old_mapr & ~(AFIO_MAPR_TIM1_REMAP | AFIO_MAPR_TIM2_REMAP |
                               AFIO_MAPR_TIM3_REMAP | AFIO_MAPR_TIM4_REMAP |
                               AFIO_MAPR_SWJ_CFG_Msk)) | remap | AFIO_MAPR_SWJ_CFG_JTAGDISABLE;
@@ -305,8 +309,8 @@ void Encoder_GetCounts(int32_t *left, int32_t *right)
     total_b += (uint32_t)counter_delta(feedback.count_b, prev_b);
     prev_a = feedback.count_a;
     prev_b = feedback.count_b;
-    const uint32_t l = wiring.swap_ab ? total_b : total_a;
-    const uint32_t r = wiring.swap_ab ? total_a : total_b;
+    const uint32_t l = wiring.swap_encoder_ab ? total_b : total_a;
+    const uint32_t r = wiring.swap_encoder_ab ? total_a : total_b;
     *left = (int32_t)(wiring.left_encoder_sign > 0 ? l : 0u - l);
     *right = (int32_t)(wiring.right_encoder_sign > 0 ? r : 0u - r);
 }

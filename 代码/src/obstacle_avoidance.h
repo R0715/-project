@@ -28,7 +28,10 @@ typedef struct {
 
 typedef struct {
     uint16_t mm;
+    uint16_t history[3];
     uint32_t sample_ms;
+    uint8_t history_count;
+    uint8_t history_idx;
     uint8_t near_count;
     uint8_t clear_count;
     bool seen;

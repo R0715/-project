@@ -23,6 +23,7 @@
 
 typedef struct {
     bool swap_ab;
+    bool swap_encoder_ab;
     int8_t left_drive_sign;
     int8_t right_drive_sign;
     int8_t left_encoder_sign;

@@ -115,6 +115,7 @@ const uintptr_t vector_table[VECTOR_COUNT] = {
     [15] = (uintptr_t)SysTick_Handler,
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
     [CORE_VECTORS + PA6_SONAR_EXTI3_IRQ] = (uintptr_t)EXTI3_IRQHandler,
+    [CORE_VECTORS + EXTI9_5_IRQn] = (uintptr_t)EXTI9_5_IRQHandler,
     [CORE_VECTORS + EXTI15_10_IRQn] = (uintptr_t)EXTI15_10_IRQHandler,
 #endif
 };

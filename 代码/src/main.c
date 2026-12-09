@@ -9,7 +9,7 @@
 
 enum {
     WHEEL_CIRCUMFERENCE_MM = 151,
-    MOTION_CHECK_MS = 700,
+    MOTION_CHECK_MS = 1200,
     MOTION_MIN_MM = 4
 };
 
@@ -55,12 +55,16 @@ static struct {
 #define LINE_LOSS_CONFIRM_MS 0
 #endif
 
-#if LINE_LOSS_CONFIRM_MS == 15
+#if LINE_LOSS_CONFIRM_MS == 80
+#define LOSS_BANNER " | LOSS CONFIRM 80 ms"
+#elif LINE_LOSS_CONFIRM_MS == 40
+#define LOSS_BANNER " | LOSS CONFIRM 40 ms"
+#elif LINE_LOSS_CONFIRM_MS == 15
 #define LOSS_BANNER " | LOSS CONFIRM 15 ms"
 #elif LINE_LOSS_CONFIRM_MS == 0
 #define LOSS_BANNER ""
 #else
-#error "LINE_LOSS_CONFIRM_MS must be 0 or 15"
+#error "LINE_LOSS_CONFIRM_MS must be 0, 15, 40 or 80"
 #endif
 
 #ifndef LINE_LOSS_PROBE_MS
@@ -100,10 +104,10 @@ enum {
     /* Keep 20 ms between the first and last confirming sample. */
     CORNER_EDGE_SAMPLES = 1 + 20 / SAMPLE_MS,
     CORNER_CENTER_SAMPLES = 1 + 20 / SAMPLE_MS,
-    CORNER_TIMEOUT_MS = 1500,
+    CORNER_TIMEOUT_MS = 3000,
     SENSOR_STARTUP_MS = 5000,
     CENTERED_START_MS = 300,
-    AMBIGUOUS_CONFIRM_MS = 300,
+    AMBIGUOUS_CONFIRM_MS = 600,
     CONTROL_DEADLINE_MS = 60,
     ENCODER_WINDOW_MS = 20,
     ENCODER_MAX_COUNTS_PER_MS = 12,
@@ -111,7 +115,8 @@ enum {
 };
 
 static const float center_tolerance_mm = 12.0f;
-static const float corner_edge_mm = 36.0f;
+static const float corner_exit_mm = 18.0f;
+static const float corner_edge_mm = 40.0f;
 
 _Static_assert(MOTOR_PWM_LIMIT == TRACK_MAX_PERCENT * 10, "PWM limit mismatch");
 _Static_assert(CORNER_OUTER_PERCENT <= TRACK_MAX_PERCENT, "Corner PWM exceeds limit");
@@ -185,15 +190,16 @@ static void gray_inputs_init(void)
 {
     /* Motor_Init enables both ports and frees PA15 from JTAG, retaining SWD. */
     volatile uint32_t *const registers[] = {
-        &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRH,
 #if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
+        &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRL,
         &GPIOA->CRL, &GPIOA->CRL, &GPIOA->CRH, &GPIOA->CRH
 #else
+        &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRH,
         &GPIOB->CRL, &GPIOA->CRL, &GPIOA->CRH, &GPIOA->CRH
 #endif
     };
 #if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
-    const unsigned pins[] = {10, 11, 8, 9, 7, 5, 12, 15};
+    const unsigned pins[] = {10, 11, 8, 1, 4, 5, 12, 15};
 #else
     const unsigned pins[] = {10, 11, 8, 9, 5, 5, 12, 15};
 #endif
@@ -209,7 +215,8 @@ static void configure_line_follow(void)
     config.base_percent = TRACK_BASE_PERCENT;
     config.max_percent = TRACK_MAX_PERCENT;
     config.curve_min_base_percent = CURVE_MIN_BASE_PERCENT;
-    config.kp = 0.25f;
+    config.kp = 0.20f;
+    config.kd = 0.002f;
     config.search_timeout_ms = 0;
     line_follow_reset(&line_state);
     corner = (CornerState){0};
@@ -241,6 +248,17 @@ static void check_encoders(uint32_t now)
     previous_left = left;
     previous_right = right;
     last_encoder_ms = now;
+}
+
+static unsigned black_bit_count(uint8_t mask)
+{
+    unsigned count = 0u;
+    for (unsigned ch = 0u; ch < 8u; ++ch) {
+        if ((mask & (1u << ch)) != 0u) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 static bool line_is_centered(void)
@@ -431,7 +449,7 @@ static void start_if_centered(uint32_t now)
         return;
     }
 #endif
-    if (now < SENSOR_STARTUP_MS || !line_is_centered()) {
+    if (now < SENSOR_STARTUP_MS || !line_is_centered() || black_bit_count(line.black_mask) > 3u) {
         centered_since_ms = 0;
         return;
     }
@@ -509,11 +527,18 @@ static void update_corner(uint32_t now, CornerDirection hint)
     }
 
     if (corner_timed_out(now)) {
+        if (line.status == LINE_FOLLOW_TRACKING) {
+            /* Still seeing a valid line: release corner latch back to proportional tracking. */
+            corner = (CornerState){0};
+            return;
+        }
         stop(CORNER_TIMEOUT);
         return;
     }
 
-    if (line_is_centered()) {
+    const bool corner_recentered = line.status == LINE_FOLLOW_TRACKING &&
+        line.error_mm >= -corner_exit_mm && line.error_mm <= corner_exit_mm;
+    if (corner_recentered) {
         if (++corner.center_samples >= CORNER_CENTER_SAMPLES) {
             corner = (CornerState){0};
         }
@@ -521,8 +546,8 @@ static void update_corner(uint32_t now, CornerDirection hint)
         corner.center_samples = 0;
         /* If we passed the center between samples, let normal steering correct it. */
         if (line.status == LINE_FOLLOW_TRACKING &&
-            ((corner.direction == CORNER_LEFT && line.error_mm > center_tolerance_mm) ||
-             (corner.direction == CORNER_RIGHT && line.error_mm < -center_tolerance_mm))) {
+            ((corner.direction == CORNER_LEFT && line.error_mm > corner_exit_mm) ||
+             (corner.direction == CORNER_RIGHT && line.error_mm < -corner_exit_mm))) {
             corner = (CornerState){0};
         }
     }
@@ -632,11 +657,17 @@ static bool avoidance_motion_ok(const AvoidanceCommand *command, uint32_t now,
         avoidance_motion.right_direction = right_direction;
     } else if (now - avoidance_motion.since_ms < MOTION_CHECK_MS) {
         return true;
-    } else if ((left_direction != 0 &&
-                left_direction * ((int64_t)left_mm - avoidance_motion.left_mm) < MOTION_MIN_MM) ||
-               (right_direction != 0 &&
-                right_direction * ((int64_t)right_mm - avoidance_motion.right_mm) < MOTION_MIN_MM)) {
-        return false;
+    } else {
+        const int32_t left_abs = command->left_pwm < 0 ? -command->left_pwm : command->left_pwm;
+        const int32_t right_abs = command->right_pwm < 0 ? -command->right_pwm : command->right_pwm;
+        const bool check_left = left_direction != 0 && (left_abs >= 190 || left_abs >= right_abs);
+        const bool check_right = right_direction != 0 && (right_abs >= 190 || right_abs >= left_abs);
+        if ((check_left &&
+             left_direction * ((int64_t)left_mm - avoidance_motion.left_mm) < MOTION_MIN_MM) ||
+            (check_right &&
+             right_direction * ((int64_t)right_mm - avoidance_motion.right_mm) < MOTION_MIN_MM)) {
+            return false;
+        }
     }
     avoidance_motion.since_ms = now;
     avoidance_motion.left_mm = left_mm;
@@ -802,10 +833,12 @@ static void control_step(uint32_t now)
     }
 
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
-    const uint8_t peak = left > right ? left : right;
-    if ((unsigned)peak * 10u > track_limit) {
-        left = (uint8_t)((unsigned)left * (track_limit / 10u) / peak);
-        right = (uint8_t)((unsigned)right * (track_limit / 10u) / peak);
+    if (corner.direction == CORNER_NONE) {
+        const uint8_t peak = left > right ? left : right;
+        if ((unsigned)peak * 10u > track_limit) {
+            left = (uint8_t)((unsigned)left * (track_limit / 10u) / peak);
+            right = (uint8_t)((unsigned)right * (track_limit / 10u) / peak);
+        }
     }
 #else
     check_encoders(now);
@@ -816,7 +849,21 @@ static void control_step(uint32_t now)
 static void report_status(RunState state)
 {
     switch (state) {
-    case WAITING: DebugUart_Write("WAIT CENTERED LINE\r\n"); break;
+    case WAITING: {
+        static const char *const lf_names[] = { "TRK", "SRCH", "LOST", "AMBIG" };
+        char channels[] = "00000000";
+        for (unsigned ch = 0; ch < 8u; ++ch) {
+            if ((line.black_mask & (1u << ch)) != 0u) {
+                channels[ch] = '1';
+            }
+        }
+        DebugUart_Write("WAIT CENTERED LINE G=");
+        DebugUart_Write(channels);
+        DebugUart_Write(" ST=");
+        DebugUart_Write(lf_names[line.status]);
+        DebugUart_Write("\r\n");
+        break;
+    }
     case DRIVING:
         if (recovery_phase == RECOVERY_PROBE) {
             DebugUart_Write("PROBE\r\n");
@@ -860,8 +907,9 @@ int main(void)
     /* The bench test established A-left forward +, B-right forward -. */
     const MotorWiring wiring = {
         .swap_ab = false,
-        .left_drive_sign = 1,
-        .right_drive_sign = -1,
+        .swap_encoder_ab = true,
+        .left_drive_sign = -1,
+        .right_drive_sign = 1,
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
         .left_encoder_sign = PA6_ENCODER_LEFT_SIGN,
         .right_encoder_sign = PA6_ENCODER_RIGHT_SIGN,

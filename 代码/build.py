@@ -18,7 +18,7 @@ def main() -> None:
                         help="position of CH1 on the car (default: build both)")
     parser.add_argument("--sample-ms", type=int, choices=(5, 10), default=10,
                         help="gray sensor sampling interval in milliseconds")
-    parser.add_argument("--loss-confirm-ms", type=int, choices=(0, 15), default=0,
+    parser.add_argument("--loss-confirm-ms", type=int, choices=(0, 15, 40, 80), default=0,
                         help="all-white confirmation interval in milliseconds")
     parser.add_argument("--loss-probe-ms", type=int, choices=(0, 100, 3000), default=0,
                         help="slow probing interval after a confirmed all-white reading")

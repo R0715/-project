@@ -4,7 +4,7 @@ enum {
     SENSOR_COUNT = 8,
     SENSOR_PITCH_MM = 12,
     FIRST_SENSOR_MM = -42,
-    MAX_TRACKED_SENSORS = 3,
+    MAX_TRACKED_SENSORS = 4,
     SLOWDOWN_START_MM = SENSOR_PITCH_MM
 };
 
@@ -47,8 +47,8 @@ uint8_t line_follow_pack_r08_ft(uint16_t gpioa_idr, uint16_t gpiob_idr)
         (((b >> 10) & 1u) << 0) | /* CH1: PB10 */
         (((b >> 11) & 1u) << 1) | /* CH2: PB11 */
         (((b >> 8)  & 1u) << 2) | /* CH3: PB8  */
-        (((b >> 9)  & 1u) << 3) | /* CH4: PB9  */
-        (((a >> 7)  & 1u) << 4) | /* CH5: PA7  */
+        (((b >> 1)  & 1u) << 3) | /* CH4: PB1  */
+        (((a >> 4)  & 1u) << 4) | /* CH5: PA4  */
         (((a >> 5)  & 1u) << 5) | /* CH6: PA5  */
         (((a >> 12) & 1u) << 6) | /* CH7: PA12 */
         (((a >> 15) & 1u) << 7);  /* CH8: PA15 */

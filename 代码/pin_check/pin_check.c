@@ -21,8 +21,8 @@ enum {
 };
 
 static const char *const gray_pin_names[8] = {
-    "CH1(PB10)", "CH2(PB11)", "CH3(PB8)", "CH4(PB9)",
-    "CH5(PA7)",  "CH6(PA5)",  "CH7(PA12)", "CH8(PA15)"
+    "CH1(PB10)", "CH2(PB11)", "CH3(PB8)", "CH4(PB1)",
+    "CH5(PA4)",  "CH6(PA5)",  "CH7(PA12)", "CH8(PA15)"
 };
 static const char j8_probe_payload[] = "R08-FT-J8-OK\r\n";
 
@@ -45,6 +45,9 @@ static uint8_t sonar_seen_fault;
 
 static int32_t enc_zero_l, enc_zero_r;
 static uint8_t enc_seen_states[2];
+static uint8_t pa6_prev, pa7_prev;
+static uint32_t pa6_edges, pa7_edges;
+static bool pa67_prev_init;
 static uint8_t motor_tested_mask;
 
 static uint32_t j8_rx_count;
@@ -79,10 +82,10 @@ static void gray_inputs_init(void)
 {
     /* Motor_Init already enabled IOPA/IOPB/AFIO and freed PA15/PB3/PB4 from JTAG. */
     volatile uint32_t *const registers[] = {
-        &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRH,
+        &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRL,
         &GPIOA->CRL, &GPIOA->CRL, &GPIOA->CRH, &GPIOA->CRH
     };
-    const unsigned pins[] = {10, 11, 8, 9, 7, 5, 12, 15};
+    const unsigned pins[] = {10, 11, 8, 1, 4, 5, 12, 15};
     for (unsigned i = 0u; i < sizeof pins / sizeof pins[0]; ++i) {
         const unsigned shift = 4u * (pins[i] % 8u);
         *registers[i] = (*registers[i] & ~(0xFu << shift)) | (0x4u << shift);
@@ -151,13 +154,13 @@ void SysTick_Handler(void)
 static void print_menu(void)
 {
     DebugUart_Write("\r\n=== R08-FT FULL PIN CHECK ===\r\n");
-    DebugUart_Write("SONAR(5V FT): L=PB12/PB3(H6-11) F=PB14/PB15(H6-4) R=PB0/PB13(H6-2)\r\n");
-    DebugUart_Write("ENC  (5V FT): E1=PB4/PB5(H6-12/13) E2=PB6/PB7(H6-14/15)\r\n");
+    DebugUart_Write("SONAR(5V FT): L=PB12/PB9(H6-17) F=PB14/PB15(H6-4) R=PB0/PB13(H6-2)\r\n");
+    DebugUart_Write("ENC  (3.3V) : E1=PA6/PA7(H7-10/9) E2=PB6/PB7(H6-14/15)\r\n");
     DebugUart_Write("MOTOR(J5-B) : J5-1=PA8(BIN2) J5-2=PA0(BIN1) J5-3=PA1(AIN2) J5-4=PA11(AIN1)\r\n");
-    DebugUart_Write("GRAY (3.3V) : PB10 PB11 PB8 PB9 PA7(H7-9) PA5 PA12 PA15\r\n");
+    DebugUart_Write("GRAY (3.3V) : PB10 PB11 PB8 PB1(H7-7) PA4(H7-12) PA5 PA12 PA15\r\n");
     DebugUart_Write("RDK  (J8)   : PA2(TX) PA3(RX) 115200\r\n");
     DebugUart_Write("CMD: 1=L_FWD 2=L_REV 3=R_FWD 4=R_REV 5=BOTH_FWD (800ms 25%)\r\n");
-    DebugUart_Write("     0/SPACE=STOP  g=GRAY  z=ZERO_ENC  u=J8_UART2  c=CHECKLIST  p=PAUSE  ?=HELP\r\n");
+    DebugUart_Write("     0/SPACE=STOP  g=GRAY  e=ENC_DIAG  z=ZERO_ENC  u=J8_UART2  c=CHECKLIST  p=PAUSE  ?=HELP\r\n");
     DebugUart_Flush();
 }
 
@@ -380,6 +383,36 @@ static void report_jog_done(void)
     DebugUart_Write("\r\n");
 }
 
+static void print_enc_diag(void)
+{
+    const uint32_t idr_a = GPIOA->IDR;
+    const uint32_t idr_b = GPIOB->IDR;
+    const uint32_t crl_a67 = (GPIOA->CRL >> 24) & 0xFFu;
+    const uint32_t t3_remap = (AFIO->MAPR >> 10) & 3u;
+    DebugUart_Write("ENC_DIAG PA6=");
+    DebugUart_Number((int32_t)((idr_a >> 6) & 1u));
+    DebugUart_Write("(edg=");
+    DebugUart_Number((int32_t)pa6_edges);
+    DebugUart_Write(") PA7=");
+    DebugUart_Number((int32_t)((idr_a >> 7) & 1u));
+    DebugUart_Write("(edg=");
+    DebugUart_Number((int32_t)pa7_edges);
+    DebugUart_Write(") TIM3=");
+    DebugUart_Number((int32_t)(uint16_t)TIM3->CNT);
+    DebugUart_Write(" PB6=");
+    DebugUart_Number((int32_t)((idr_b >> 6) & 1u));
+    DebugUart_Write(" PB7=");
+    DebugUart_Number((int32_t)((idr_b >> 7) & 1u));
+    DebugUart_Write(" TIM4=");
+    DebugUart_Number((int32_t)(uint16_t)TIM4->CNT);
+    DebugUart_Write(" CRL67=");
+    DebugUart_Number((int32_t)crl_a67);
+    DebugUart_Write(" REMAP=");
+    DebugUart_Number((int32_t)t3_remap);
+    DebugUart_Write("\r\n");
+    DebugUart_Flush();
+}
+
 static void handle_command(uint8_t cmd)
 {
     if (cmd == '0' || cmd == ' ') {
@@ -396,12 +429,18 @@ static void handle_command(uint8_t cmd)
     case 'G':
         print_gray_detail();
         break;
+    case 'e':
+    case 'E':
+        print_enc_diag();
+        break;
     case 'z':
     case 'Z': {
         int32_t e1 = 0, e2 = 0;
         Encoder_GetCounts(&e1, &e2);
         enc_zero_l = e1;
         enc_zero_r = e2;
+        pa6_edges = 0u;
+        pa7_edges = 0u;
         DebugUart_Write("ENC ZEROED\r\n");
         break;
     }
@@ -452,6 +491,25 @@ static void sample_sensors(uint32_t now)
     const MotorFeedback fb = Motor_ReadFeedback();
     enc_seen_states[0] |= (uint8_t)(1u << (fb.level_a & 3u));
     enc_seen_states[1] |= (uint8_t)(1u << (fb.level_b & 3u));
+    {
+        const uint32_t idr_a = GPIOA->IDR;
+        const uint8_t a6 = (uint8_t)((idr_a >> 6) & 1u);
+        const uint8_t a7 = (uint8_t)((idr_a >> 7) & 1u);
+        if (!pa67_prev_init) {
+            pa6_prev = a6;
+            pa7_prev = a7;
+            pa67_prev_init = true;
+        } else {
+            if (a6 != pa6_prev) {
+                ++pa6_edges;
+                pa6_prev = a6;
+            }
+            if (a7 != pa7_prev) {
+                ++pa7_edges;
+                pa7_prev = a7;
+            }
+        }
+    }
     j8_poll_rx();
 }
 
@@ -504,8 +562,9 @@ int main(void)
 {
     const MotorWiring wiring = {
         .swap_ab = false,
-        .left_drive_sign = 1,
-        .right_drive_sign = -1,
+        .swap_encoder_ab = true,
+        .left_drive_sign = -1,
+        .right_drive_sign = 1,
         .left_encoder_sign = 1,
         .right_encoder_sign = 1,
     };
