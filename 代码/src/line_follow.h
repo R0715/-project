@@ -44,6 +44,9 @@ LineFollowConfig line_follow_default_config(bool black_level_is_high, bool ch1_i
 /* Packs CH1 through CH8 into bits 0 through 7. R03 and R08 share this pin map. */
 uint8_t line_follow_pack_r03(uint16_t gpioa_idr, uint16_t gpiob_idr);
 
+/* Packs CH1 through CH8 for R08-FT (CH5 moved from PB5 to PA7). */
+uint8_t line_follow_pack_r08_ft(uint16_t gpioa_idr, uint16_t gpiob_idr);
+
 /* Initialize on startup and reset whenever another mode takes over the motors. */
 void line_follow_reset(LineFollowState *state);
 

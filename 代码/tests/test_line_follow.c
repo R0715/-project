@@ -35,5 +35,14 @@ int main(void)
     config.kp = 0.25f;
     result = line_follow_step(&state, &config, 0xefu, 50);
     assert(result.left_percent == 14 && result.right_percent == 10);
+
+    /* Verify channel packing for both R03 (CH5=PB5) and R08-FT (CH5=PA7). */
+    assert(line_follow_pack_r03(0u, (uint16_t)(1u << 5)) == (1u << 4));
+    assert(line_follow_pack_r03((uint16_t)(1u << 7), 0u) == 0u);
+    assert(line_follow_pack_r08_ft((uint16_t)(1u << 7), 0u) == (1u << 4));
+    assert(line_follow_pack_r08_ft(0u, (uint16_t)(1u << 5)) == 0u);
+    assert(line_follow_pack_r08_ft(
+               (uint16_t)((1u << 7) | (1u << 5) | (1u << 12) | (1u << 15)),
+               (uint16_t)((1u << 10) | (1u << 11) | (1u << 8) | (1u << 9))) == 0xFFu);
     return 0;
 }

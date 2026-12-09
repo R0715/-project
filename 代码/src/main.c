@@ -25,8 +25,14 @@ static struct {
 } avoidance_motion;
 #endif
 
-#if MOTOR_PINOUT != MOTOR_PINOUT_WHEELTEC
-#error "This firmware requires the PA6 motor pinout"
+#if MOTOR_PINOUT != MOTOR_PINOUT_WHEELTEC && MOTOR_PINOUT != MOTOR_PINOUT_R08_FT
+#error "This firmware requires the PA6 or R08-FT motor pinout"
+#endif
+
+#if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
+#define PINOUT_TAG "R08-FT"
+#else
+#define PINOUT_TAG "PA6"
 #endif
 
 #if !defined(CH1_IS_LEFT) || (CH1_IS_LEFT != 0 && CH1_IS_LEFT != 1)
@@ -180,9 +186,17 @@ static void gray_inputs_init(void)
     /* Motor_Init enables both ports and frees PA15 from JTAG, retaining SWD. */
     volatile uint32_t *const registers[] = {
         &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRH,
+#if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
+        &GPIOA->CRL, &GPIOA->CRL, &GPIOA->CRH, &GPIOA->CRH
+#else
         &GPIOB->CRL, &GPIOA->CRL, &GPIOA->CRH, &GPIOA->CRH
+#endif
     };
+#if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
+    const unsigned pins[] = {10, 11, 8, 9, 7, 5, 12, 15};
+#else
     const unsigned pins[] = {10, 11, 8, 9, 5, 5, 12, 15};
+#endif
     for (unsigned i = 0; i < sizeof pins / sizeof pins[0]; ++i) {
         const unsigned shift = 4u * (pins[i] % 8u);
         *registers[i] = (*registers[i] & ~(0xFu << shift)) | (0x4u << shift);
@@ -724,7 +738,11 @@ static void control_step(uint32_t now)
         return;
     }
     last_control_ms = now;
+#if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
+    const uint8_t raw = line_follow_pack_r08_ft((uint16_t)GPIOA->IDR, (uint16_t)GPIOB->IDR);
+#else
     const uint8_t raw = line_follow_pack_r03((uint16_t)GPIOA->IDR, (uint16_t)GPIOB->IDR);
+#endif
     line = line_follow_step(&line_state, &config, raw, now);
     if (LINE_LOSS_PROBE_MS != 0) {
         last_black_mask = line.black_mask;
@@ -880,12 +898,12 @@ int main(void)
     if (encoder_counts_left == 0u || encoder_counts_right == 0u) {
         DebugUart_Write("SONAR CHECK | MOTOR DISARMED\r\n");
     } else {
-        DebugUart_Write("SONAR AVOIDANCE | PA6\r\n");
+        DebugUart_Write("SONAR AVOIDANCE | " PINOUT_TAG "\r\n");
     }
 #endif
     DebugUart_Write(CH1_IS_LEFT
-        ? "PA6 CORNER LINE | CH1 LEFT" SAMPLE_BANNER LOSS_BANNER PROBE_BANNER WAIT_BANNER "\r\n"
-        : "PA6 CORNER LINE | CH1 RIGHT" SAMPLE_BANNER LOSS_BANNER PROBE_BANNER WAIT_BANNER "\r\n");
+        ? PINOUT_TAG " CORNER LINE | CH1 LEFT" SAMPLE_BANNER LOSS_BANNER PROBE_BANNER WAIT_BANNER "\r\n"
+        : PINOUT_TAG " CORNER LINE | CH1 RIGHT" SAMPLE_BANNER LOSS_BANNER PROBE_BANNER WAIT_BANNER "\r\n");
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE && defined(FLASH)
     DebugUart_Flush();
     blackbox_dump();

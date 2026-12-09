@@ -61,19 +61,27 @@ static void set_gray(uint16_t black_a, uint16_t black_b)
     GPIOB->IDR = (uint16_t)~black_b;
 }
 
+#if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
+#define CH5_A (1u << 7)
+#define CH5_B 0u
+#else
+#define CH5_A 0u
+#define CH5_B (1u << 5)
+#endif
+
 static void set_centered_line(void)
 {
-    set_gray(0, (1u << 9) | (1u << 5)); /* CH4 and CH5 */
+    set_gray(CH5_A, (1u << 9) | CH5_B); /* CH4 and CH5 */
 }
 
 static void set_ch1_corner(void)
 {
-    set_gray(0, (1u << 10) | (1u << 11) | (1u << 8) | (1u << 9) | (1u << 5));
+    set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | (1u << 9) | CH5_B);
 }
 
 static void set_ch8_corner(void)
 {
-    set_gray((1u << 5) | (1u << 12) | (1u << 15), 1u << 5);
+    set_gray((1u << 5) | (1u << 12) | (1u << 15) | CH5_A, CH5_B);
 }
 
 static void advance(uint32_t duration_ms, bool poll_main)
@@ -308,7 +316,7 @@ static void test_braked_wait(void)
     report_status(run_state);
     assert(strcmp(uart_output, "WAIT_LINE\r\n") == 0);
 
-    set_gray(0, (1u << 9) | (1u << 5) | (1u << 8) | (1u << 11));
+    set_gray(CH5_A, (1u << 9) | CH5_B | (1u << 8) | (1u << 11));
     advance(SAMPLE_MS, true); /* Ignore an ambiguous shape while braked. */
     assert(run_state == DRIVING && recovery_phase == RECOVERY_WAIT);
     set_gray(0, 1u << 9);
@@ -353,7 +361,7 @@ int main(void)
 
     advance(15000, true);
     assert(run_state == DRIVING); /* Continuous tracking has no run-time cutoff. */
-    set_gray(1u << 5, 1u << 5); /* CH5 and CH6 */
+    set_gray((1u << 5) | CH5_A, CH5_B); /* CH5 and CH6 */
     advance(SAMPLE_MS, true);
     if (CH1_IS_LEFT) {
         assert(pwm_left > 280 && pwm_right < 280);
@@ -371,7 +379,7 @@ int main(void)
     set_centered_line();
     advance(SENSOR_STARTUP_MS + CENTERED_START_MS, true);
     /* Transient ambiguous noise (e.g. CH1 glitch + CH5/CH6 line) must not stop the car. */
-    set_gray(1u << 5, (1u << 10) | (1u << 5));
+    set_gray((1u << 5) | CH5_A, (1u << 10) | CH5_B);
     advance(AMBIGUOUS_CONFIRM_MS, true);
     assert(run_state == DRIVING && pwm_left == 280 && pwm_right == 280);
     set_centered_line();
@@ -379,7 +387,7 @@ int main(void)
     assert(run_state == DRIVING && !ambiguous_pending);
 
     /* Persistent ambiguous input beyond AMBIGUOUS_CONFIRM_MS brakes and latches LINE_AMBIGUOUS. */
-    set_gray(0, (1u << 9) | (1u << 5) | (1u << 8) | (1u << 11));
+    set_gray(CH5_A, (1u << 9) | CH5_B | (1u << 8) | (1u << 11));
     advance(AMBIGUOUS_CONFIRM_MS, true);
     assert(run_state == DRIVING);
     advance(SAMPLE_MS, true);

@@ -1,6 +1,7 @@
 #include "pa6_sonar.h"
 
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+#include "motor.h"
 #include "stm32f1xx.h"
 
 enum {
@@ -10,9 +11,14 @@ enum {
     ECHO_TIMEOUT_US = 37500,
     MIN_RANGE_MM = 20,
     MAX_RANGE_MM = 4000,
-    RIGHT_ECHO_LINE = 1u << 3,
-    LEFT_FRONT_ECHO_LINES = (1u << 13) | (1u << 15),
-    ECHO_LINES = RIGHT_ECHO_LINE | LEFT_FRONT_ECHO_LINES
+    EXTI3_ECHO_LINE = 1u << 3,
+    EXTI15_10_ECHO_LINES = (1u << 13) | (1u << 15),
+    ECHO_LINES = EXTI3_ECHO_LINE | EXTI15_10_ECHO_LINES,
+#if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
+    ECHO_GPIO_MODE = 0x4u /* Floating input required on 5V-tolerant FT pins. */
+#else
+    ECHO_GPIO_MODE = 0x8u /* Pull-down input, level-shifted externally. */
+#endif
 };
 
 typedef struct {
@@ -24,11 +30,19 @@ typedef struct {
 
 typedef enum { IDLE, WAIT_RISE, WAIT_FALL, ECHO_COMPLETE } EchoPhase;
 
+#if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
+static const SonarPins sonar_pins[] = {
+    [PA6_SONAR_LEFT]  = {GPIOB, 1, 12, 3},
+    [PA6_SONAR_FRONT] = {GPIOB, 1, 14, 15},
+    [PA6_SONAR_RIGHT] = {GPIOB, 1, 0, 13}
+};
+#else
 static const SonarPins sonar_pins[] = {
     [PA6_SONAR_LEFT] = {GPIOB, 1, 12, 13},
     [PA6_SONAR_FRONT] = {GPIOB, 1, 14, 15},
     [PA6_SONAR_RIGHT] = {GPIOA, 0, 2, 3}
 };
+#endif
 static const Pa6SonarSensor ping_order[] = {
     PA6_SONAR_FRONT, PA6_SONAR_LEFT, PA6_SONAR_RIGHT
 };
@@ -61,12 +75,19 @@ bool pa6_sonar_init(void)
 
     RCC->APB2ENR |= RCC_APB2ENR_AFIOEN | RCC_APB2ENR_IOPAEN | RCC_APB2ENR_IOPBEN;
     (void)RCC->APB2ENR;
+#if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
+    /* Release PB3 from JTAG while keeping SWD and any timer remap intact. */
+    AFIO->MAPR = (AFIO->MAPR & ~AFIO_MAPR_SWJ_CFG_Msk) | AFIO_MAPR_SWJ_CFG_JTAGDISABLE;
+#endif
     for (unsigned i = 0u; i < sizeof sonar_pins / sizeof sonar_pins[0]; ++i) {
         const SonarPins *const pins = &sonar_pins[i];
-        /* Prepare Trig low and select pull-down before changing pin modes. */
-        pins->port->BRR = (1u << pins->trig) | (1u << pins->echo);
+        /* Prepare Trig low before changing pin modes. */
+        pins->port->BRR = 1u << pins->trig;
         gpio_mode(pins->port, pins->trig, 0x2u);  /* 2 MHz push-pull output. */
-        gpio_mode(pins->port, pins->echo, 0x8u);  /* Pull-down input, level-shifted externally. */
+#if MOTOR_PINOUT != MOTOR_PINOUT_R08_FT
+        pins->port->BRR = 1u << pins->echo;
+#endif
+        gpio_mode(pins->port, pins->echo, ECHO_GPIO_MODE);
         const unsigned shift = (pins->echo % 4u) * 4u;
         const unsigned word = pins->echo / 4u;
         AFIO->EXTICR[word] = (AFIO->EXTICR[word] & ~(0xFu << shift)) |
@@ -122,12 +143,12 @@ static void echo_irq(uint32_t irq_lines)
 
 void EXTI3_IRQHandler(void)
 {
-    echo_irq(RIGHT_ECHO_LINE);
+    echo_irq(EXTI3_ECHO_LINE);
 }
 
 void EXTI15_10_IRQHandler(void)
 {
-    echo_irq(LEFT_FRONT_ECHO_LINES);
+    echo_irq(EXTI15_10_ECHO_LINES);
 }
 
 static bool finish_echo(Pa6SonarReading *reading)

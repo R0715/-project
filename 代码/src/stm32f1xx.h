@@ -57,6 +57,7 @@ typedef struct {
 #define TIM2      ((TIM_TypeDef *)0x40000000u)
 #define TIM3      ((TIM_TypeDef *)0x40000400u)
 #define TIM4      ((TIM_TypeDef *)0x40000800u)
+#define USART2    ((USART_TypeDef *)0x40004400u)
 #define AFIO      ((AFIO_TypeDef *)0x40010000u)
 #define EXTI      ((EXTI_TypeDef *)0x40010400u)
 #define GPIOA     ((GPIO_TypeDef *)0x40010800u)
@@ -72,6 +73,7 @@ typedef struct {
 #define AFIO_MAPR_TIM1_REMAP          (3u << 6)
 #define AFIO_MAPR_TIM2_REMAP          (3u << 8)
 #define AFIO_MAPR_TIM3_REMAP          (3u << 10)
+#define AFIO_MAPR_TIM3_REMAP_PARTIAL  (2u << 10)
 #define AFIO_MAPR_TIM4_REMAP          (1u << 12)
 #define AFIO_MAPR_SWJ_CFG_Msk         (7u << 24)
 #define AFIO_MAPR_SWJ_CFG_JTAGDISABLE (2u << 24)
@@ -85,6 +87,7 @@ typedef struct {
 #define RCC_APB1ENR_TIM2EN            (1u << 0)
 #define RCC_APB1ENR_TIM3EN            (1u << 1)
 #define RCC_APB1ENR_TIM4EN            (1u << 2)
+#define RCC_APB1ENR_USART2EN          (1u << 17)
 
 #define TIM_CR1_CEN                   (1u << 0)
 #define TIM_EGR_UG                    (1u << 0)

@@ -12,6 +12,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--toolchain", type=Path, help="directory containing Arm GNU tools")
     parser.add_argument("--output-dir", type=Path, help="HEX output directory (default: build/)")
+    parser.add_argument("--pinout", choices=("r08-ft", "pa6"), default="r08-ft",
+                        help="hardware pinout (default: r08-ft)")
     parser.add_argument("--ch1", choices=("left", "right", "both"), default="both",
                         help="position of CH1 on the car (default: build both)")
     parser.add_argument("--sample-ms", type=int, choices=(5, 10), default=10,
@@ -60,6 +62,9 @@ def main() -> None:
         ]
         avoidance_suffix = "_avoidance" if args.encoder_left_counts is not None else "_avoidance_sonar_check"
 
+    motor_pinout = 3 if args.pinout == "r08-ft" else 2
+    pinout_slug = "r08_ft" if args.pinout == "r08-ft" else "pa6"
+
     root = Path(__file__).resolve().parent
     output_dir = args.output_dir.resolve() if args.output_dir else root / "build"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -78,7 +83,7 @@ def main() -> None:
         for side, ch1_is_left in (("left", 1), ("right", 0)):
             if args.ch1 not in (side, "both"):
                 continue
-            name = f"line_follow_auto_pa6_ch1_{side}_corner"
+            name = f"line_follow_auto_{pinout_slug}_ch1_{side}_corner"
             if args.sample_ms == 5:
                 name += "_200hz"
             if args.loss_confirm_ms:
@@ -92,7 +97,7 @@ def main() -> None:
                 [tool("arm-none-eabi-gcc"), "-mcpu=cortex-m3", "-mthumb", "-std=c11",
                  "-Os", "-ffreestanding", "-ffunction-sections", "-fdata-sections",
                  "-Wall", "-Wextra", "-Wconversion", "-Werror", "-nostdlib", "-I.",
-                 "-DMOTOR_PINOUT=2", "-DMOTOR_SLOW_DECAY=1", "-DMOTOR_BRAKE_ON_STOP=1",
+                 f"-DMOTOR_PINOUT={motor_pinout}", "-DMOTOR_SLOW_DECAY=1", "-DMOTOR_BRAKE_ON_STOP=1",
                  "-DMOTOR_PWM_LIMIT=340", f"-DCH1_IS_LEFT={ch1_is_left}",
                  f"-DLINE_SAMPLE_MS={args.sample_ms}",
                  f"-DLINE_LOSS_CONFIRM_MS={args.loss_confirm_ms}",

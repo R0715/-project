@@ -39,6 +39,22 @@ uint8_t line_follow_pack_r03(uint16_t gpioa_idr, uint16_t gpiob_idr)
     return (uint8_t)channels;
 }
 
+uint8_t line_follow_pack_r08_ft(uint16_t gpioa_idr, uint16_t gpiob_idr)
+{
+    const uint32_t a = gpioa_idr;
+    const uint32_t b = gpiob_idr;
+    const uint32_t channels =
+        (((b >> 10) & 1u) << 0) | /* CH1: PB10 */
+        (((b >> 11) & 1u) << 1) | /* CH2: PB11 */
+        (((b >> 8)  & 1u) << 2) | /* CH3: PB8  */
+        (((b >> 9)  & 1u) << 3) | /* CH4: PB9  */
+        (((a >> 7)  & 1u) << 4) | /* CH5: PA7  */
+        (((a >> 5)  & 1u) << 5) | /* CH6: PA5  */
+        (((a >> 12) & 1u) << 6) | /* CH7: PA12 */
+        (((a >> 15) & 1u) << 7);  /* CH8: PA15 */
+    return (uint8_t)channels;
+}
+
 void line_follow_reset(LineFollowState *state)
 {
     *state = (LineFollowState){0};

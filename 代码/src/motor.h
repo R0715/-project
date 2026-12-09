@@ -3,9 +3,14 @@
 
 #include <stdint.h>
 
-/* 裸板轮趣线序占用 PB0/PB1（右超声波引脚）；三超声整车固定使用 R08 线序。 */
+/*
+ * MOTOR_PINOUT_R08 (1): 原 R08 载板（含 U1/U2 缓冲器）
+ * MOTOR_PINOUT_WHEELTEC (2): 裸板轮趣兼容线序（PA6 方案）
+ * MOTOR_PINOUT_R08_FT (3): 免焊 U1/U2 全 5V 耐压直连方案（J5 方向 B + TIM3 部分重映射 PB4/PB5 + TIM4 PB6/PB7 + 三路 FT 超声 + 灰度 CH5 PA7）
+ */
 #define MOTOR_PINOUT_R08 1
 #define MOTOR_PINOUT_WHEELTEC 2
+#define MOTOR_PINOUT_R08_FT 3
 #ifndef MOTOR_PINOUT
 #define MOTOR_PINOUT MOTOR_PINOUT_R08
 #endif

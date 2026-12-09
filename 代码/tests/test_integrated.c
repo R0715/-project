@@ -68,9 +68,17 @@ static void set_gray(uint16_t black_a, uint16_t black_b)
     GPIOB->IDR = (uint16_t)~black_b;
 }
 
+#if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
+#define CH5_A (1u << 7)
+#define CH5_B 0u
+#else
+#define CH5_A 0u
+#define CH5_B (1u << 5)
+#endif
+
 static void center_line(void)
 {
-    set_gray(0u, (1u << 9) | (1u << 5)); /* CH4 and CH5. */
+    set_gray(CH5_A, (1u << 9) | CH5_B); /* CH4 and CH5. */
 }
 
 static void advance(uint32_t duration_ms)
@@ -130,7 +138,7 @@ static void next_reading(Pa6SonarSensor sensor)
 static void test_track_and_corner(void)
 {
     start_tracking();
-    set_gray(0u, (1u << 10) | (1u << 11) | (1u << 8) | (1u << 9) | (1u << 5));
+    set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | (1u << 9) | CH5_B);
     advance(SAMPLE_MS); /* CH1 to CH5: a wide left corner on the verified build. */
     assert(corner.direction == CORNER_LEFT && pwm_left == 0 && pwm_right == 280);
     center_line();

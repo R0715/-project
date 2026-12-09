@@ -37,6 +37,12 @@ static const Bridge bridge_a = {{GPIOA, &TIM1->CCR1, TIM1, 8}, {GPIOA, &TIM2->CC
 static const Bridge bridge_b = {{GPIOA, &TIM2->CCR2, TIM2, 1}, {GPIOA, &TIM1->CCR4, TIM1, 11}};
 static const Encoder enc_a = {TIM3, GPIOA, 6, 7};
 static const Encoder enc_b = {TIM4, GPIOB, 6, 7};
+#elif MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
+/* R08 J5 方案 B (整排调头): J5-1(PA8)=BIN2, J5-2(PA0)=BIN1, J5-3(PA1)=AIN2, J5-4(PA11)=AIN1 */
+static const Bridge bridge_a = {{GPIOA, &TIM1->CCR4, TIM1, 11}, {GPIOA, &TIM2->CCR2, TIM2, 1}};
+static const Bridge bridge_b = {{GPIOA, &TIM2->CCR1, TIM2, 0}, {GPIOA, &TIM1->CCR1, TIM1, 8}};
+static const Encoder enc_a = {TIM3, GPIOB, 4, 5};
+static const Encoder enc_b = {TIM4, GPIOB, 6, 7};
 #elif MOTOR_PINOUT == MOTOR_PINOUT_WHEELTEC
 #if WHEELTEC_AIN1_PA8
 static const Bridge bridge_a = {{GPIOA, &TIM1->CCR1, TIM1, 8}, {GPIOA, &TIM3->CCR2, TIM3, 7}};
@@ -167,10 +173,11 @@ void Motor_Init(void)
     RCC->APB1ENR |= RCC_APB1ENR_TIM2EN | RCC_APB1ENR_TIM3EN | RCC_APB1ENR_TIM4EN;
     (void)RCC->APB1ENR;
     const uint32_t old_mapr = AFIO->MAPR;
+    const uint32_t remap = MOTOR_PINOUT == MOTOR_PINOUT_R08_FT ? AFIO_MAPR_TIM3_REMAP_PARTIAL : 0u;
     AFIO->MAPR = (old_mapr & ~(AFIO_MAPR_TIM1_REMAP | AFIO_MAPR_TIM2_REMAP |
                               AFIO_MAPR_TIM3_REMAP | AFIO_MAPR_TIM4_REMAP |
-                              AFIO_MAPR_SWJ_CFG_Msk)) | AFIO_MAPR_SWJ_CFG_JTAGDISABLE;
-#if MOTOR_PINOUT == MOTOR_PINOUT_R08 || WHEELTEC_AIN1_PA8
+                              AFIO_MAPR_SWJ_CFG_Msk)) | remap | AFIO_MAPR_SWJ_CFG_JTAGDISABLE;
+#if MOTOR_PINOUT == MOTOR_PINOUT_R08 || MOTOR_PINOUT == MOTOR_PINOUT_R08_FT || WHEELTEC_AIN1_PA8
     const uint32_t apb2_period = timer_hz(11) / PWM_HZ;
     if (apb2_period < 2u || apb2_period > UINT16_MAX) {
         return;
@@ -184,7 +191,7 @@ void Motor_Init(void)
     pwm_setup(TIM1, apb2_period, tim1_channels);
     TIM1->BDTR = TIM_BDTR_MOE;
 #endif
-#if MOTOR_PINOUT == MOTOR_PINOUT_R08
+#if MOTOR_PINOUT == MOTOR_PINOUT_R08 || MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
     pwm_setup(TIM2, apb1_period, TIM_CCER_CC1E | TIM_CCER_CC2E);
 #else
     const uint32_t tim3_channels = TIM_CCER_CC2E | TIM_CCER_CC3E | TIM_CCER_CC4E |
