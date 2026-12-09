@@ -53,6 +53,7 @@ typedef struct {
 #define TIM2      ((TIM_TypeDef *)0x40000000u)
 #define TIM3      ((TIM_TypeDef *)0x40000400u)
 #define TIM4      ((TIM_TypeDef *)0x40000800u)
+#define USART2    ((USART_TypeDef *)0x40004400u)
 #define AFIO      ((AFIO_TypeDef *)0x40010000u)
 #define EXTI      ((EXTI_TypeDef *)0x40010400u)
 #define GPIOA     ((GPIO_TypeDef *)0x40010800u)
@@ -80,6 +81,7 @@ typedef struct {
 #define RCC_APB1ENR_TIM2EN            (1u << 0)
 #define RCC_APB1ENR_TIM3EN            (1u << 1)
 #define RCC_APB1ENR_TIM4EN            (1u << 2)
+#define RCC_APB1ENR_USART2EN          (1u << 17)
 
 #define TIM_CR1_CEN                   (1u << 0)
 #define TIM_EGR_UG                    (1u << 0)
@@ -99,6 +101,7 @@ typedef struct {
 #define USART_SR_TXE                  (1u << 7)
 #define USART_CR1_RE                  (1u << 2)
 #define USART_CR1_TE                  (1u << 3)
+#define USART_CR1_RXNEIE              (1u << 5)
 #define USART_CR1_UE                  (1u << 13)
 
 #define DWT_CTRL_CYCCNTENA_Msk        (1u << 0)
@@ -107,7 +110,7 @@ typedef struct {
 #define SysTick_CTRL_TICKINT_Msk      (1u << 1)
 #define SysTick_CTRL_CLKSOURCE_Msk    (1u << 2)
 
-enum { EXTI1_IRQn = 7, EXTI15_10_IRQn = 40 };
+enum { EXTI1_IRQn = 7, USART2_IRQn = 38, EXTI15_10_IRQn = 40 };
 extern const uint32_t SystemCoreClock;
 
 static inline void NVIC_EnableIRQ(unsigned irq)

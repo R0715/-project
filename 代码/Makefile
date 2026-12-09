@@ -16,6 +16,7 @@ LDFLAGS := -arch armv7m -static -e _Reset_Handler -u _vector_table -dead_strip -
 SRCS := Start/startup.c \
         System/sys_tick.c \
         System/debug_uart.c \
+        System/vision_uart.c \
         HARDWARE/MOTOR/motor_stm32.c \
         HARDWARE/SENSOR/r08_avoidance.c \
         Control/car_control.c \

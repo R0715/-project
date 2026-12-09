@@ -3,6 +3,7 @@
 #include "motor_stm32.h"
 #include "r08_avoidance.h"
 #include "sys_tick.h"
+#include "vision_uart.h"
 
 static const char *state_name(CarState state)
 {
@@ -69,6 +70,29 @@ static void print_telemetry(uint8_t black_mask)
     DebugUart_Number(enc_l);
     DebugUart_PutChar(',');
     DebugUart_Number(enc_r);
+
+    VisionSnapshot vis;
+    VisionUart_GetSnapshot(&vis);
+    const uint32_t now_ms = SysTick_Millis();
+    if (VisionUart_IsFresh(&vis, now_ms, VISION_UART_DEFAULT_TIMEOUT_MS)) {
+        DebugUart_Write(" | VIS=OK(spd=");
+        DebugUart_Number((int32_t)vis.latest.speed_hint);
+        DebugUart_Write(",obs=");
+        DebugUart_Number((int32_t)vis.latest.obs_side);
+        DebugUart_Write(",off=");
+        DebugUart_Number((int32_t)vis.latest.line_offset);
+        DebugUart_Write(",fin=");
+        DebugUart_Number((vis.latest.flags & VISION_FLAG_FINISH_LINE) != 0u ? 1 : 0);
+        DebugUart_Write(",rx=");
+        DebugUart_Number((int32_t)vis.rx_frames);
+        DebugUart_PutChar(')');
+    } else {
+        DebugUart_Write(" | VIS=TIMEOUT(rx=");
+        DebugUart_Number((int32_t)vis.rx_frames);
+        DebugUart_Write(",bad=");
+        DebugUart_Number((int32_t)vis.bad_checksums);
+        DebugUart_PutChar(')');
+    }
     DebugUart_Write("\r\n");
 }
 
@@ -99,7 +123,7 @@ int main(void)
         .pwm_limit = CAR_DRIVE_PWM_LIMIT,
     };
 
-    /* 1. 初始化调试串口与 1 ms 系统时基 */
+    /* 1. 初始化调试串口、视觉串口(USART2)与 1 ms 系统时基 */
     DebugUart_Init(CAR_DEBUG_BAUD_RATE);
     if (!SysTick_Init() || !Motor_Configure(&motor_wiring)) {
         DebugUart_Write("ERR: SysTick or Motor_Configure failed\r\n");
@@ -107,6 +131,7 @@ int main(void)
             DebugUart_Poll();
         }
     }
+    VisionUart_Init(115200u);
 
     /* 2. 初始化电机 PWM、正交编码器、八路灰度与三路超声波状态机 */
     Motor_Init();

@@ -18,6 +18,7 @@ extern const uint8_t data_load[];
 int main(void);
 void SysTick_Handler(void);
 void EXTI1_IRQHandler(void);
+void USART2_IRQHandler(void);
 void EXTI15_10_IRQHandler(void);
 
 /* Freestanding support for compiler-emitted memory operations. */
@@ -109,5 +110,6 @@ const uintptr_t vector_table[CORE_VECTORS + 43] = {
     [14] = (uintptr_t)Default_Handler,
     [15] = (uintptr_t)SysTick_Handler,
     [CORE_VECTORS + EXTI1_IRQn] = (uintptr_t)EXTI1_IRQHandler,
+    [CORE_VECTORS + USART2_IRQn] = (uintptr_t)USART2_IRQHandler,
     [CORE_VECTORS + EXTI15_10_IRQn] = (uintptr_t)EXTI15_10_IRQHandler,
 };
