@@ -4,7 +4,8 @@ enum {
     SENSOR_COUNT = 8,
     SENSOR_PITCH_MM = 12,
     FIRST_SENSOR_MM = -42,
-    MAX_TRACKED_SENSORS = 3
+    MAX_TRACKED_SENSORS = 3,
+    SLOWDOWN_START_MM = SENSOR_PITCH_MM
 };
 
 LineFollowConfig line_follow_default_config(bool black_level_is_high, bool ch1_is_left)
@@ -14,6 +15,7 @@ LineFollowConfig line_follow_default_config(bool black_level_is_high, bool ch1_i
         .ch1_is_left = ch1_is_left,
         .base_percent = 24,
         .max_percent = 36,
+        .curve_min_base_percent = 0,
         .search_percent = 16,
         .search_timeout_ms = 120,
         .kp = 0.45f,
@@ -23,16 +25,18 @@ LineFollowConfig line_follow_default_config(bool black_level_is_high, bool ch1_i
 
 uint8_t line_follow_pack_r03(uint16_t gpioa_idr, uint16_t gpiob_idr)
 {
-    uint8_t channels = 0;
-    channels |= (uint8_t)(((gpiob_idr >> 10) & 1u) << 0); /* CH1: PB10 */
-    channels |= (uint8_t)(((gpiob_idr >> 11) & 1u) << 1); /* CH2: PB11 */
-    channels |= (uint8_t)(((gpiob_idr >> 8)  & 1u) << 2); /* CH3: PB8  */
-    channels |= (uint8_t)(((gpiob_idr >> 9)  & 1u) << 3); /* CH4: PB9  */
-    channels |= (uint8_t)(((gpiob_idr >> 5)  & 1u) << 4); /* CH5: PB5  */
-    channels |= (uint8_t)(((gpioa_idr >> 5)  & 1u) << 5); /* CH6: PA5  */
-    channels |= (uint8_t)(((gpioa_idr >> 12) & 1u) << 6); /* CH7: PA12 */
-    channels |= (uint8_t)(((gpioa_idr >> 15) & 1u) << 7); /* CH8: PA15 */
-    return channels;
+    const uint32_t a = gpioa_idr;
+    const uint32_t b = gpiob_idr;
+    const uint32_t channels =
+        (((b >> 10) & 1u) << 0) | /* CH1: PB10 */
+        (((b >> 11) & 1u) << 1) | /* CH2: PB11 */
+        (((b >> 8)  & 1u) << 2) | /* CH3: PB8  */
+        (((b >> 9)  & 1u) << 3) | /* CH4: PB9  */
+        (((b >> 5)  & 1u) << 4) | /* CH5: PB5  */
+        (((a >> 5)  & 1u) << 5) | /* CH6: PA5  */
+        (((a >> 12) & 1u) << 6) | /* CH7: PA12 */
+        (((a >> 15) & 1u) << 7);  /* CH8: PA15 */
+    return (uint8_t)channels;
 }
 
 void line_follow_reset(LineFollowState *state)
@@ -108,13 +112,32 @@ LineFollowResult line_follow_step(LineFollowState *state, const LineFollowConfig
     if (state->previous_sample_tracked && elapsed_ms > 0u && elapsed_ms <= 50u) {
         error_rate_mm_per_second = (error_mm - state->last_error_mm) * 1000.0f / (float)elapsed_ms;
     }
-    const float steering = config->kp * error_mm + config->kd * error_rate_mm_per_second;
-    const uint8_t base = bounded_percent(config->base_percent, max_percent);
+    const uint8_t cruise = bounded_percent(config->base_percent, max_percent);
+    const uint8_t curve_min = config->curve_min_base_percent;
+    const float offset = error_mm < 0.0f ? -error_mm : error_mm;
+    const float slowdown_start = (float)SLOWDOWN_START_MM;
+    float base_percent = cruise;
+    if (curve_min != 0u && curve_min < cruise && offset > slowdown_start) {
+        /* Slow down toward the edge to leave more PWM headroom for steering. */
+        const float range = (float)(-FIRST_SENSOR_MM - SLOWDOWN_START_MM);
+        const float fraction = (offset - slowdown_start) / range;
+        base_percent -= fraction * (float)(cruise - curve_min);
+    }
+    const uint8_t base = bounded_percent(base_percent, max_percent);
+    const uint8_t headroom = (uint8_t)(max_percent - base);
+    const float steering_limit = base < headroom ? base : headroom;
+    float steering = config->kp * error_mm + config->kd * error_rate_mm_per_second;
+    if (steering > steering_limit) {
+        steering = steering_limit;
+    } else if (steering < -steering_limit) {
+        steering = -steering_limit;
+    }
+    const int steering_percent = (int)(steering < 0.0f ? steering - 0.5f : steering + 0.5f);
 
     result.status = LINE_FOLLOW_TRACKING;
     result.error_mm = error_mm;
-    result.left_percent = bounded_percent(base + steering, max_percent);
-    result.right_percent = bounded_percent(base - steering, max_percent);
+    result.left_percent = (uint8_t)(base + steering_percent);
+    result.right_percent = (uint8_t)(base - steering_percent);
     state->has_line_history = true;
     state->previous_sample_tracked = true;
     state->last_error_mm = error_mm;

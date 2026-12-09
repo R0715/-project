@@ -16,6 +16,7 @@ typedef struct {
     bool ch1_is_left;
     uint8_t base_percent;
     uint8_t max_percent;
+    uint8_t curve_min_base_percent; /* Zero disables slowing for large deviations. */
     uint8_t search_percent;
     uint32_t search_timeout_ms;
     float kp;
