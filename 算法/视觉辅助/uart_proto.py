@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""RDK X5 与 R08 (STM32) 之间的精简视觉引导串口协议。"""
+
+from dataclasses import dataclass
+import struct
+from typing import Optional
+
+try:
+    import serial
+except ImportError:
+    serial = None
+
+
+FRAME_HEADER = b"\xAA\x55"
+FRAME_STRUCT = struct.Struct("<2sBBbBBB")  # 2+1+1+1+1+1+1 = 8 bytes
+
+OBS_NONE = 0
+OBS_LEFT = 1
+OBS_RIGHT = 2
+OBS_CENTER = 3
+
+FLAG_FINISH_LINE = 1 << 0
+FLAG_CURVE_AHEAD = 1 << 1
+FLAG_LINE_VALID = 1 << 2
+
+OFFSET_INVALID = 127
+
+
+@dataclass
+class VisionDecision:
+    speed_hint: int = 100       # 建议最大PWM百分比 (0~100)
+    obs_side: int = OBS_NONE    # 障碍物方位: 0无 1偏左 2偏右 3正前/居中
+    line_offset: int = OFFSET_INVALID  # 黑线横向偏差 (-100~+100, 正值偏右, 127无效)
+    finish_line: bool = False   # 近景检测到终点横线
+    curve_ahead: bool = False   # 远景检测到明显弯道
+    line_valid: bool = False    # 当前视野是否稳定检测到黑线
+
+
+def _clamp_int(val: int, low: int, high: int) -> int:
+    return max(low, min(high, int(val)))
+
+
+def pack_vision_frame(decision: VisionDecision, seq: int) -> bytes:
+    speed = _clamp_int(decision.speed_hint, 0, 100)
+    obs = _clamp_int(decision.obs_side, 0, 3)
+    if decision.line_offset == OFFSET_INVALID:
+        offset = OFFSET_INVALID
+    else:
+        offset = _clamp_int(decision.line_offset, -100, 100)
+
+    flags = 0
+    if decision.finish_line:
+        flags |= FLAG_FINISH_LINE
+    if decision.curve_ahead:
+        flags |= FLAG_CURVE_AHEAD
+    if decision.line_valid:
+        flags |= FLAG_LINE_VALID
+
+    seq_u8 = seq & 0xFF
+    payload = struct.pack("<BBbBB", speed, obs, offset, flags, seq_u8)
+    checksum = 0
+    for b in payload:
+        checksum ^= b
+    return FRAME_HEADER + payload + bytes([checksum])
+
+
+def unpack_vision_frame(raw: bytes) -> Optional[tuple[VisionDecision, int]]:
+    if len(raw) != FRAME_STRUCT.size or raw[:2] != FRAME_HEADER:
+        return None
+    _, speed, obs, offset, flags, seq_u8, checksum = FRAME_STRUCT.unpack(raw)
+    calc = 0
+    for b in raw[2:7]:
+        calc ^= b
+    if calc != checksum:
+        return None
+    decision = VisionDecision(
+        speed_hint=speed,
+        obs_side=obs,
+        line_offset=offset,
+        finish_line=bool(flags & FLAG_FINISH_LINE),
+        curve_ahead=bool(flags & FLAG_CURVE_AHEAD),
+        line_valid=bool(flags & FLAG_LINE_VALID),
+    )
+    return decision, seq_u8
+
+
+class VisionUartSender:
+    """串口发送封装；port 为空或 'none' 时仅做本地 dry-run。"""
+
+    def __init__(self, port: str = "", baudrate: int = 115200) -> None:
+        self.seq = 0
+        self.ser = None
+        if port and port.lower() != "none":
+            if serial is None:
+                raise RuntimeError("缺少 pyserial，无法打开串口")
+            self.ser = serial.Serial(port, baudrate=baudrate, timeout=0.02)
+
+    def send(self, decision: VisionDecision) -> bytes:
+        frame = pack_vision_frame(decision, self.seq)
+        self.seq = (self.seq + 1) & 0xFF
+        if self.ser is not None:
+            self.ser.write(frame)
+        return frame
+
+    def close(self) -> None:
+        if self.ser is not None:
+            self.ser.close()
+            self.ser = None
