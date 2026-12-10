@@ -69,16 +69,18 @@ static void set_gray(uint16_t black_a, uint16_t black_b)
 }
 
 #if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
-#define CH5_A (1u << 7)
+#define CH4_B (1u << 1)
+#define CH5_A (1u << 4)
 #define CH5_B 0u
 #else
+#define CH4_B (1u << 9)
 #define CH5_A 0u
 #define CH5_B (1u << 5)
 #endif
 
 static void center_line(void)
 {
-    set_gray(CH5_A, (1u << 9) | CH5_B); /* CH4 and CH5. */
+    set_gray(CH5_A, CH4_B | CH5_B); /* CH4 and CH5. */
 }
 
 static void advance(uint32_t duration_ms)
@@ -138,7 +140,7 @@ static void next_reading(Pa6SonarSensor sensor)
 static void test_track_and_corner(void)
 {
     start_tracking();
-    set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | (1u << 9) | CH5_B);
+    set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | CH4_B | CH5_B);
     advance(SAMPLE_MS); /* CH1 to CH5: a wide left corner on the verified build. */
     assert(corner.direction == CORNER_LEFT && pwm_left == 0 && pwm_right == 280);
     center_line();
@@ -148,9 +150,9 @@ static void test_track_and_corner(void)
 
 static void detect_front_obstacle(void)
 {
-    set_range(PA6_SONAR_FRONT, PA6_SONAR_ECHO, 300u);
+    set_range(PA6_SONAR_FRONT, PA6_SONAR_ECHO, 250u);
     next_reading(PA6_SONAR_FRONT);
-    assert(avoidance.phase == AVOID_FOLLOW && pwm_left == 200 && pwm_right == 200);
+    assert(avoidance.phase == AVOID_FOLLOW && pwm_left == 220 && pwm_right == 220);
     next_reading(PA6_SONAR_FRONT);
     assert(avoidance.phase == AVOID_CHECK && pwm_left == 0 && pwm_right == 0);
 }
@@ -172,12 +174,12 @@ static void test_sonar_fault_preempts_line_motion(void)
 {
     start_tracking();
     set_gray(0u, 0u);
-    advance(4u * SAMPLE_MS);
+    advance(LINE_LOSS_CONFIRM_MS + SAMPLE_MS);
     assert(recovery_phase == RECOVERY_PROBE && pwm_left == 180 && pwm_right == 180);
     set_range(PA6_SONAR_RIGHT, PA6_SONAR_FAULT, 0u);
     next_reading(PA6_SONAR_RIGHT);
     assert(run_state == DRIVING && pwm_left == 0 && pwm_right == 0);
-    advance(800u);
+    advance(1600u);
     assert(run_state == AVOIDANCE_ERROR && avoidance.fault == AVOID_SONAR_FAULT);
     set_range(PA6_SONAR_RIGHT, PA6_SONAR_CLEAR, 4000u);
     center_line();
@@ -200,9 +202,18 @@ static void test_bypass_rejoins_tracking(void)
     }
     assert(avoidance.phase == AVOID_REJOIN && avoidance.left_line);
     center_line();
-    advance(5u * SAMPLE_MS);
+    for (unsigned steps = 0; steps < 300u && avoidance.phase != AVOID_FOLLOW; ++steps) {
+        advance(SAMPLE_MS);
+    }
     assert(run_state == DRIVING && avoidance.phase == AVOID_FOLLOW);
-    assert(pwm_left == 280 && pwm_right == 280 && corner.direction == CORNER_NONE);
+    assert(corner.direction == CORNER_NONE);
+    advance(SAMPLE_MS);
+    assert(run_state == DRIVING && avoidance.post_bypass && pwm_left == 220 && pwm_right == 220);
+    for (unsigned steps = 0; steps < 400u && avoidance.post_bypass; ++steps) {
+        advance(SAMPLE_MS);
+    }
+    assert(run_state == DRIVING && !avoidance.post_bypass);
+    assert(pwm_left == 280 && pwm_right == 280);
 }
 
 static void test_avoidance_stall_protection(void)

@@ -33,6 +33,13 @@ static AvoidanceAction step(ObstacleAvoidance *avoidance, uint32_t now)
     return obstacle_avoidance_step(avoidance, now, 0, 0, &centered).action;
 }
 
+static void assert_no_reverse(const AvoidanceCommand *cmd)
+{
+    if (cmd->action == AVOID_DRIVE) {
+        assert(!(cmd->left_pwm < 0 && cmd->right_pwm < 0));
+    }
+}
+
 static void test_confirmation_and_faults(void)
 {
     ObstacleAvoidance avoidance;
@@ -41,21 +48,22 @@ static void test_confirmation_and_faults(void)
     scan(&avoidance, 5u, 4500u, 4500u, 4500u);
     assert(step(&avoidance, 5u) == AVOID_USE_TRACK);
 
-    record(&avoidance, PA6_SONAR_FRONT, 310u, 10u);
-    const AvoidanceCommand slow = obstacle_avoidance_step(&avoidance, 10u, 0, 0, &centered);
-    assert(slow.action == AVOID_LIMIT_TRACK && slow.track_pwm_limit == 200u);
-    record(&avoidance, PA6_SONAR_FRONT, 310u, 10u); /* Same echo. */
-    record(&avoidance, PA6_SONAR_FRONT, 310u, 9u);  /* Stale callback. */
+    record(&avoidance, PA6_SONAR_FRONT, 250u, 10u);
+    const AvoidanceCommand slow_cmd = obstacle_avoidance_step(&avoidance, 10u, 0, 0, &centered);
+    assert(slow_cmd.action == AVOID_LIMIT_TRACK && slow_cmd.track_pwm_limit == 220u);
+    record(&avoidance, PA6_SONAR_FRONT, 250u, 10u); /* Same echo. */
+    record(&avoidance, PA6_SONAR_FRONT, 250u, 9u);  /* Stale callback. */
     assert(step(&avoidance, 15u) == AVOID_LIMIT_TRACK);
-    record(&avoidance, PA6_SONAR_FRONT, 310u, 100u);
+    record(&avoidance, PA6_SONAR_FRONT, 250u, 100u);
     assert(step(&avoidance, 100u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
     assert(step(&avoidance, 225u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
 
     /* Release requires two fresh reads beyond the hysteresis band. */
-    scan(&avoidance, 230u, 4500u, 390u, 4500u);
+    scan(&avoidance, 230u, 4500u, 315u, 4500u);
     assert(avoidance.ranges[PA6_SONAR_FRONT].blocked);
     scan(&avoidance, 320u, 4500u, 4500u, 4500u);
     assert(avoidance.ranges[PA6_SONAR_FRONT].blocked);
+    assert(step(&avoidance, 320u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
     scan(&avoidance, 410u, 4500u, 4500u, 4500u);
     assert(!avoidance.ranges[PA6_SONAR_FRONT].blocked);
     assert(step(&avoidance, 410u) == AVOID_BRAKE && avoidance.phase == AVOID_FOLLOW);
@@ -72,9 +80,9 @@ static void test_confirmation_and_faults(void)
     scan(&avoidance, 180u, 4500u, 4500u, 4500u);
     assert(step(&avoidance, 180u) == AVOID_USE_TRACK);
     assert(step(&avoidance, 441u) == AVOID_BRAKE);
-    assert(step(&avoidance, 1141u) == AVOID_BRAKE && avoidance.fault == AVOID_SONAR_FAULT);
-    scan(&avoidance, 1145u, 4500u, 4500u, 4500u);
-    assert(step(&avoidance, 1145u) == AVOID_BRAKE && avoidance.phase == AVOID_STOPPED);
+    assert(step(&avoidance, 1941u) == AVOID_BRAKE && avoidance.fault == AVOID_SONAR_FAULT);
+    scan(&avoidance, 1945u, 4500u, 4500u, 4500u);
+    assert(step(&avoidance, 1945u) == AVOID_BRAKE && avoidance.phase == AVOID_STOPPED);
 }
 
 static void test_no_space_and_rollover(void)
@@ -102,15 +110,15 @@ static void test_curve_bias_selection(void)
         r += 8; /* Left turn: right wheel travels further than left wheel. */
         assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_USE_TRACK);
     }
-    scan(&avoidance, now, 600u, 190u, 1000u);
+    scan(&avoidance, now, 600u, 140u, 1000u);
     assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_CHECK);
     now += 150u;
-    scan(&avoidance, now, 600u, 190u, 1000u);
+    scan(&avoidance, now, 600u, 140u, 1000u);
     assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_TURN_OUT && avoidance.side == -1);
 
-    /* Turning right on a right curve: prefer right (inside) when both sides are free. */
+    /* Turning right on a right curve: prefer right (inside) when both sides are free and too close to scan. */
     obstacle_avoidance_reset(&avoidance);
     l = r = 0;
     now = 5u;
@@ -120,12 +128,22 @@ static void test_curve_bias_selection(void)
         r += 4; /* Right turn. */
         assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_USE_TRACK);
     }
-    scan(&avoidance, now, 1000u, 190u, 600u);
+    scan(&avoidance, now, 1000u, 140u, 600u);
     assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_BRAKE);
     now += 150u;
-    scan(&avoidance, now, 1000u, 190u, 600u);
+    scan(&avoidance, now, 1000u, 140u, 600u);
     assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_TURN_OUT && avoidance.side == 1);
+
+    /* Conflicting transient gray bias must not override a significantly wider open side. */
+    obstacle_avoidance_reset(&avoidance);
+    scan(&avoidance, 5u, 320u, 140u, 850u);
+    assert(step(&avoidance, 5u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
+    avoidance.curve_bias = 350;
+    avoidance.line_bias = -300;
+    scan(&avoidance, 155u, 320u, 140u, 850u);
+    assert(step(&avoidance, 155u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
+    assert(avoidance.side == 1);
 }
 
 static void test_left_curve_forced_right_bypass(void)
@@ -153,7 +171,7 @@ static void test_left_curve_forced_right_bypass(void)
     assert(avoidance.phase == AVOID_TURN_OUT && avoidance.side == 1);
 
     bool resumed = false;
-    for (unsigned step_i = 0; step_i < 1800u; ++step_i) {
+    for (unsigned step_i = 0; step_i < 2000u; ++step_i) {
         now += 5u;
         if (now % 100u == 0u) {
             /* Obstacle near (0, 220): once car passes y > 260 or x > 140, inner (left) sonar clears. */
@@ -162,8 +180,6 @@ static void test_left_curve_forced_right_bypass(void)
             scan(&avoidance, now, left_sonar, 800u, 800u);
         }
 
-        /* Distance from car nose (80 mm ahead of axle) to the left-curving black line circle:
-         * Circle center (-420, 0), radius 420 mm, valid for y > 80 (past the entry point). */
         const double nose_x = x + 80.0 * sin(theta);
         const double nose_y = y + 80.0 * cos(theta);
         const double dist_center = hypot(nose_x - (-420.0), nose_y - 0.0);
@@ -173,6 +189,7 @@ static void test_left_curve_forced_right_bypass(void)
 
         const AvoidanceCommand cmd = obstacle_avoidance_step(
             &avoidance, now, (int32_t)lround(left_mm), (int32_t)lround(right_mm), &line_in);
+        assert_no_reverse(&cmd);
         assert(avoidance.phase != AVOID_STOPPED);
         if (cmd.action == AVOID_RESUME_TRACK) {
             resumed = true;
@@ -207,95 +224,73 @@ static void test_detour_and_timeout(int side, bool recover)
     assert(step(&avoidance, 230u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
     assert(avoidance.side == side);
 
-    /* Turn out to 55 deg (~141 mm yaw -> +-71 mm per wheel). */
+    /* Progressive small initial turn-out (~28 deg -> ~71 mm yaw -> +-36 mm per wheel). */
     const AvoidanceCommand turn = obstacle_avoidance_step(&avoidance, 235u, 0, 0, &centered);
     assert(turn.action == AVOID_DRIVE && side * turn.left_pwm > 0 && side * turn.right_pwm < 0);
-    const int32_t outward = side * 71;
+    assert_no_reverse(&turn);
+    const int32_t outward = side * 36;
     assert(obstacle_avoidance_step(&avoidance, 240u, outward, -outward, &white).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_SHIFT_OUT);
 
-    /* Short clearance tangent (>= 110 mm) while leaving line. */
-    for (uint32_t now = 245u; now <= 255u; now += 5u) {
-        assert(obstacle_avoidance_step(&avoidance, now, outward + 20, -outward + 20, &white)
-               .action == AVOID_DRIVE);
+    /* Short slow creep (>= 80 mm) while leaving line. */
+    uint32_t now = 240u;
+    int32_t l_mm = outward;
+    int32_t r_mm = -outward;
+    for (unsigned i = 0u; i < 4u; ++i) {
+        now += 5u;
+        l_mm += 25;
+        r_mm += 25;
+        const AvoidanceCommand cmd = obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &white);
+        if (avoidance.phase == AVOID_PASS) {
+            assert(cmd.action == AVOID_BRAKE);
+            break;
+        }
+        assert(cmd.action == AVOID_DRIVE);
+        assert_no_reverse(&cmd);
     }
-    assert(avoidance.left_line);
-    assert(obstacle_avoidance_step(&avoidance, 260u, outward + 120, -outward + 120, &white)
-           .action == AVOID_BRAKE);
-    assert(avoidance.phase == AVOID_PASS);
+    assert(avoidance.left_line && avoidance.phase == AVOID_PASS);
 
-    /* Clear inner sonar and curve inward past 0 deg heading -> smooth transition to AVOID_REJOIN. */
-    scan(&avoidance, 265u, 4500u, 4500u, 4500u);
-    const int32_t l_zero = 260;
-    const int32_t r_zero = 260;
-    const AvoidanceCommand pass_cmd = obstacle_avoidance_step(&avoidance, 265u, l_zero, r_zero, &white);
-    assert(pass_cmd.action == AVOID_DRIVE && avoidance.phase == AVOID_REJOIN);
-
-    /* All-black 0xff must NOT trigger rejoin. */
-    for (uint32_t now = 270u; now <= 290u; now += 5u) {
-        assert(obstacle_avoidance_step(&avoidance, now, l_zero + 100, r_zero + 100, &wide)
-               .action == AVOID_DRIVE);
+    /* Drive along clear inner sonar until smooth transition to AVOID_REJOIN. */
+    for (unsigned i = 0u; i < 300u && avoidance.phase == AVOID_PASS; ++i) {
+        now += 5u;
+        scan(&avoidance, now, 4500u, 4500u, 4500u);
+        const AvoidanceCommand cmd = obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &white);
+        assert_no_reverse(&cmd);
+        assert(cmd.action == AVOID_DRIVE);
+        l_mm += cmd.left_pwm / 50;
+        r_mm += cmd.right_pwm / 50;
     }
-    assert(avoidance.centered_frames == 0u);
+    assert(avoidance.phase == AVOID_REJOIN);
+
+    /* All-black 0xff must NOT trigger rejoin or contact. */
+    for (unsigned i = 0u; i < 5u; ++i) {
+        now += 5u;
+        l_mm += 20;
+        r_mm += 20;
+        assert(obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &wide).action == AVOID_DRIVE);
+    }
+    assert(avoidance.centered_frames == 0u && avoidance.contact_frames == 0u);
 
     if (!recover) {
-        assert(obstacle_avoidance_step(&avoidance, 295u, l_zero + 950, r_zero + 950, &white)
+        now += 5u;
+        assert(obstacle_avoidance_step(&avoidance, now, l_mm + 950, r_mm + 950, &white)
                .action == AVOID_BRAKE);
         assert(avoidance.phase == AVOID_STOPPED && avoidance.fault == AVOID_LINE_TIMEOUT);
         return;
     }
 
-    assert(obstacle_avoidance_step(&avoidance, 295u, l_zero + 110, r_zero + 110, &centered)
-           .action == AVOID_DRIVE);
-    (void)obstacle_avoidance_step(&avoidance, 295u, l_zero + 110, r_zero + 110, &centered);
-    assert(avoidance.phase == AVOID_REJOIN);
-    assert(obstacle_avoidance_step(&avoidance, 300u, l_zero + 115, r_zero + 115, &centered)
+    /* Fast handoff requires 3 consecutive strictly centered frames within forward yaw window. */
+    l_mm = r_mm = (l_mm + r_mm) / 2;
+    now += 5u;
+    assert(obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &centered).action == AVOID_DRIVE);
+    assert(avoidance.centered_frames == 1u);
+    now += 5u;
+    assert(obstacle_avoidance_step(&avoidance, now, l_mm + 2, r_mm + 2, &centered).action == AVOID_DRIVE);
+    assert(avoidance.centered_frames == 2u);
+    now += 5u;
+    assert(obstacle_avoidance_step(&avoidance, now, l_mm + 4, r_mm + 4, &centered)
            .action == AVOID_RESUME_TRACK);
     assert(avoidance.phase == AVOID_FOLLOW);
-}
-
-static void prepare_turn(ObstacleAvoidance *avoidance, uint16_t front_mm, uint16_t right_mm)
-{
-    const uint16_t approach_right = right_mm <= 200u ? 250u : right_mm;
-    scan(avoidance, 5u, 800u, 300u, approach_right);
-    assert(step(avoidance, 5u) == AVOID_LIMIT_TRACK);
-    scan(avoidance, 95u, 800u, 300u, approach_right);
-    assert(step(avoidance, 95u) == AVOID_BRAKE);
-    avoidance->curve_bias = -400;
-    scan(avoidance, 230u, 800u, front_mm, right_mm);
-    assert(step(avoidance, 230u) == AVOID_BRAKE && avoidance->phase == AVOID_TURN_OUT);
-}
-
-static int32_t simulate_turn_radius(uint16_t front_mm, uint16_t right_mm)
-{
-    ObstacleAvoidance avoidance = {0};
-    prepare_turn(&avoidance, front_mm, right_mm);
-    int32_t left_um = 0;
-    int32_t right_um = 0;
-    for (uint32_t now = 235u; now < 2500u; now += 5u) {
-        if (now % 90u == 0u) {
-            scan(&avoidance, now, 800u, front_mm, right_mm);
-        }
-        const AvoidanceCommand command =
-            obstacle_avoidance_step(&avoidance, now, left_um / 1000, right_um / 1000, &white);
-        if (avoidance.phase == AVOID_SHIFT_OUT) {
-            assert(right_um - left_um >= 134000);
-            return 147 * (right_um + left_um) / (2 * (right_um - left_um));
-        }
-        assert(command.action == AVOID_DRIVE);
-        left_um += 3 * command.left_pwm;
-        right_um += 3 * command.right_pwm;
-    }
-    assert(false);
-    return -1;
-}
-
-static void test_adaptive_radius(void)
-{
-    assert(simulate_turn_radius(200u, 500u) == 0);
-    assert(simulate_turn_radius(280u, 500u) == 73);
-    /* Close obstacle on the blocked side forces an in-place pivot even when front is clear. */
-    assert(simulate_turn_radius(800u, 200u) == 0);
 }
 
 static int8_t run_scan_case(uint16_t lf_mm, uint16_t rf_mm, uint16_t l_side_mm,
@@ -310,13 +305,13 @@ static int8_t run_scan_case(uint16_t lf_mm, uint16_t rf_mm, uint16_t l_side_mm,
     assert(obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &centered).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_CHECK);
     now += 150u;
-    scan(&avoidance, now, l_side_mm, 290u, r_side_mm);
+    scan(&avoidance, now, l_side_mm, 260u, r_side_mm);
     assert(obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &centered).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_SCAN);
 
     bool saw_left_pivot = false;
     bool saw_right_pivot = false;
-    for (unsigned i = 0u; i < 400u; ++i) {
+    for (unsigned i = 0u; i < 450u; ++i) {
         now += 5u;
         const int32_t yaw_mm = l_mm - r_mm;
         if (yaw_mm <= -40) {
@@ -325,7 +320,7 @@ static int8_t run_scan_case(uint16_t lf_mm, uint16_t rf_mm, uint16_t l_side_mm,
         if (yaw_mm >= 40) {
             saw_right_pivot = true;
         }
-        const uint16_t front_mm = yaw_mm <= -35 ? lf_mm : (yaw_mm >= 35 ? rf_mm : 290u);
+        const uint16_t front_mm = yaw_mm <= -35 ? lf_mm : (yaw_mm >= 35 ? rf_mm : 260u);
         scan(&avoidance, now, l_side_mm, front_mm, r_side_mm);
         LineFollowResult line_in = white;
         if (left_scan_mask != 0u && yaw_mm <= -20) {
@@ -343,6 +338,7 @@ static int8_t run_scan_case(uint16_t lf_mm, uint16_t rf_mm, uint16_t l_side_mm,
         }
         assert(avoidance.phase == AVOID_SCAN);
         if (cmd.action == AVOID_DRIVE) {
+            assert_no_reverse(&cmd);
             l_mm += cmd.left_pwm > 0 ? 2 : (cmd.left_pwm < 0 ? -2 : 0);
             r_mm += cmd.right_pwm > 0 ? 2 : (cmd.right_pwm < 0 ? -2 : 0);
         }
@@ -353,15 +349,13 @@ static int8_t run_scan_case(uint16_t lf_mm, uint16_t rf_mm, uint16_t l_side_mm,
 
 static void test_in_place_scan_and_return_to_origin(void)
 {
-    /* Case A: Right-curving track -> obstacle sits slightly right (+18 deg sees 260, -18 deg sees 800).
-     * Car pivots left, right, returns to 0 deg, and selects RIGHT (inside of right curve). */
-    assert(run_scan_case(800u, 260u, 600u, 600u, 0u) == 1);
+    /* Case A: Obstacle sits slightly right (rf=260, lf=800) -> bypass LEFT (-1) away from obstacle. */
+    assert(run_scan_case(800u, 260u, 600u, 600u, 0u) == -1);
 
-    /* Case B: Left-curving track -> obstacle sits slightly left (-18 deg sees 260, +18 deg sees 800).
-     * Car pivots left, right, returns to 0 deg, and selects LEFT (inside of left curve). */
-    assert(run_scan_case(260u, 800u, 600u, 600u, 0u) == -1);
+    /* Case B: Obstacle sits slightly left (lf=260, rf=800) -> bypass RIGHT (+1) away from obstacle. */
+    assert(run_scan_case(260u, 800u, 600u, 600u, 0u) == 1);
 
-    /* Case C: Gray line detected curving left during left scan -> returns to 0 deg and selects LEFT. */
+    /* Case C: Symmetric front readings + gray line hint left during left scan -> select LEFT (-1). */
     assert(run_scan_case(800u, 800u, 600u, 600u, 0x03u) == -1);
 }
 
@@ -377,66 +371,84 @@ static void test_post_bypass_ignores_same_obstacle_then_rearms(void)
     assert(step(&avoidance, 230u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
     assert(avoidance.side == -1);
 
-    const int32_t outward = -71;
+    const int32_t outward = -36;
     assert(obstacle_avoidance_step(&avoidance, 235u, outward, -outward, &white).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_SHIFT_OUT);
-    for (uint32_t now = 240u; now <= 250u; now += 5u) {
-        assert(obstacle_avoidance_step(&avoidance, now, outward + 20, -outward + 20, &white)
-               .action == AVOID_DRIVE);
+    uint32_t now = 235u;
+    int32_t l_mm = outward;
+    int32_t r_mm = -outward;
+    for (unsigned i = 0u; i < 4u; ++i) {
+        now += 5u;
+        l_mm += 25;
+        r_mm += 25;
+        (void)obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &white);
+        if (avoidance.phase == AVOID_PASS) {
+            break;
+        }
     }
-    assert(avoidance.left_line);
-    assert(obstacle_avoidance_step(&avoidance, 255u, outward + 120, -outward + 120, &white)
-           .action == AVOID_BRAKE);
-    assert(avoidance.phase == AVOID_PASS);
+    assert(avoidance.left_line && avoidance.phase == AVOID_PASS);
 
-    scan(&avoidance, 260u, 4500u, 4500u, 4500u);
-    const int32_t base_l = 260;
-    const int32_t base_r = 260;
-    assert(obstacle_avoidance_step(&avoidance, 260u, base_l, base_r, &white).action == AVOID_DRIVE);
+    for (unsigned i = 0u; i < 300u && avoidance.phase == AVOID_PASS; ++i) {
+        now += 5u;
+        scan(&avoidance, now, 4500u, 4500u, 4500u);
+        const AvoidanceCommand cmd = obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &white);
+        l_mm += cmd.left_pwm / 50;
+        r_mm += cmd.right_pwm / 50;
+    }
     assert(avoidance.phase == AVOID_REJOIN);
 
-    assert(obstacle_avoidance_step(&avoidance, 265u, base_l + 80, base_r + 80, &centered)
-           .action == AVOID_DRIVE);
-    assert(obstacle_avoidance_step(&avoidance, 270u, base_l + 90, base_r + 90, &centered)
-           .action == AVOID_RESUME_TRACK);
+    const int32_t base = (l_mm + r_mm) / 2;
+    for (unsigned f = 0u; f < 3u; ++f) {
+        now += 5u;
+        const AvoidanceCommand c =
+            obstacle_avoidance_step(&avoidance, now, base + (int32_t)(f * 2u), base + (int32_t)(f * 2u), &centered);
+        if (f < 2u) {
+            assert(c.action == AVOID_DRIVE);
+        } else {
+            assert(c.action == AVOID_RESUME_TRACK);
+        }
+    }
     assert(avoidance.phase == AVOID_FOLLOW && avoidance.post_bypass);
 
-    const int32_t rejoin_l = base_l + 90;
-    const int32_t rejoin_r = base_r + 90;
+    const int32_t rejoin_l = base + 4;
+    const int32_t rejoin_r = base + 4;
 
-    /* 55 mm after rejoin (matching blackbox t=14550) and up to 440 mm: even <= 200 mm must NOT re-trigger. */
-    scan(&avoidance, 275u, 4500u, 4500u, 190u);
-    assert(obstacle_avoidance_step(&avoidance, 275u, rejoin_l + 55, rejoin_r + 55, &centered)
-           .action == AVOID_USE_TRACK);
-    scan(&avoidance, 320u, 4500u, 4500u, 190u);
-    assert(obstacle_avoidance_step(&avoidance, 320u, rejoin_l + 250, rejoin_r + 250, &centered)
-           .action == AVOID_USE_TRACK);
-    scan(&avoidance, 365u, 4500u, 4500u, 190u);
-    assert(obstacle_avoidance_step(&avoidance, 365u, rejoin_l + 440, rejoin_r + 440, &centered)
-           .action == AVOID_USE_TRACK);
-    assert(avoidance.phase == AVOID_FOLLOW && avoidance.post_bypass);
-
-    /* At 500 mm (>= 450 mm) while R is still 210 mm (<= 355 mm), wait for side clear before re-arming. */
-    scan(&avoidance, 410u, 4500u, 4500u, 210u);
-    assert(obstacle_avoidance_step(&avoidance, 410u, rejoin_l + 500, rejoin_r + 500, &centered)
-           .action == AVOID_USE_TRACK);
-    scan(&avoidance, 455u, 4500u, 4500u, 210u);
-    assert(obstacle_avoidance_step(&avoidance, 455u, rejoin_l + 510, rejoin_r + 510, &centered)
+    /* First 250 mm after rejoin: soft-handoff speed limit (220), old obstacle side (RIGHT=190) ignored. */
+    now += 40u;
+    scan(&avoidance, now, 4500u, 4500u, 190u);
+    assert(obstacle_avoidance_step(&avoidance, now, rejoin_l + 55, rejoin_r + 55, &centered)
+           .action == AVOID_LIMIT_TRACK);
+    now += 40u;
+    scan(&avoidance, now, 4500u, 4500u, 190u);
+    assert(obstacle_avoidance_step(&avoidance, now, rejoin_l + 260, rejoin_r + 260, &centered)
            .action == AVOID_USE_TRACK);
     assert(avoidance.phase == AVOID_FOLLOW && avoidance.post_bypass);
 
-    /* Once both side sonars are clear (> 355 mm) at >= 450 mm, post_bypass re-arms normally. */
-    scan(&avoidance, 500u, 4500u, 4500u, 4500u);
-    assert(obstacle_avoidance_step(&avoidance, 500u, rejoin_l + 520, rejoin_r + 520, &centered)
+    /* At 500 mm while R is still 210 mm (<= 275 mm), wait for old-side clear before re-arming. */
+    now += 40u;
+    scan(&avoidance, now, 4500u, 4500u, 210u);
+    assert(obstacle_avoidance_step(&avoidance, now, rejoin_l + 500, rejoin_r + 500, &centered)
+           .action == AVOID_USE_TRACK);
+    assert(avoidance.phase == AVOID_FOLLOW && avoidance.post_bypass);
+
+    /* Once old side confirms clear (2 readings > 275 mm) past 120 mm, post_bypass re-arms early. */
+    now += 40u;
+    scan(&avoidance, now, 4500u, 4500u, 4500u);
+    (void)obstacle_avoidance_step(&avoidance, now, rejoin_l + 510, rejoin_r + 510, &centered);
+    now += 40u;
+    scan(&avoidance, now, 4500u, 4500u, 4500u);
+    assert(obstacle_avoidance_step(&avoidance, now, rejoin_l + 520, rejoin_r + 520, &centered)
            .action == AVOID_USE_TRACK);
     assert(avoidance.phase == AVOID_FOLLOW && !avoidance.post_bypass);
 
     /* A subsequent obstacle on side or front now triggers AVOID_CHECK normally. */
-    scan(&avoidance, 545u, 4500u, 4500u, 220u);
-    assert(obstacle_avoidance_step(&avoidance, 545u, rejoin_l + 530, rejoin_r + 530, &centered)
+    now += 40u;
+    scan(&avoidance, now, 4500u, 4500u, 220u);
+    assert(obstacle_avoidance_step(&avoidance, now, rejoin_l + 530, rejoin_r + 530, &centered)
            .action == AVOID_LIMIT_TRACK);
-    scan(&avoidance, 590u, 4500u, 4500u, 220u);
-    assert(obstacle_avoidance_step(&avoidance, 590u, rejoin_l + 540, rejoin_r + 540, &centered)
+    now += 40u;
+    scan(&avoidance, now, 4500u, 4500u, 220u);
+    assert(obstacle_avoidance_step(&avoidance, now, rejoin_l + 540, rejoin_r + 540, &centered)
            .action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_CHECK);
 }
@@ -455,10 +467,10 @@ static void test_close_left_and_right_obstacles_never_freeze(void)
     assert(avoidance.side == 1);
 
     const AvoidanceCommand pivot_right = obstacle_avoidance_step(&avoidance, 155u, 0, 0, &white);
-    assert(pivot_right.action == AVOID_DRIVE && pivot_right.left_pwm == 300 && pivot_right.right_pwm == -300);
-    assert(obstacle_avoidance_step(&avoidance, 160u, 71, -71, &white).action == AVOID_BRAKE);
+    assert(pivot_right.action == AVOID_DRIVE && pivot_right.left_pwm == 255 && pivot_right.right_pwm == -255);
+    assert(obstacle_avoidance_step(&avoidance, 160u, 36, -36, &white).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_SHIFT_OUT);
-    assert(obstacle_avoidance_step(&avoidance, 165u, 80, -62, &white).action == AVOID_DRIVE);
+    assert(obstacle_avoidance_step(&avoidance, 165u, 45, -27, &white).action == AVOID_DRIVE);
 
     /* 2. Close RIGHT obstacle (R = 85 mm <= 110 mm) with right-curve bias: must turn LEFT (side == -1). */
     obstacle_avoidance_reset(&avoidance);
@@ -470,9 +482,9 @@ static void test_close_left_and_right_obstacles_never_freeze(void)
     assert(step(&avoidance, 150u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
     assert(avoidance.side == -1);
     const AvoidanceCommand pivot_left = obstacle_avoidance_step(&avoidance, 155u, 0, 0, &white);
-    assert(pivot_left.action == AVOID_DRIVE && pivot_left.left_pwm == -300 && pivot_left.right_pwm == 300);
+    assert(pivot_left.action == AVOID_DRIVE && pivot_left.left_pwm == -255 && pivot_left.right_pwm == 255);
 
-    /* 3. Close FRONT obstacle (F = 85 mm <= 110 mm): skips scan, pivots in place immediately. */
+    /* 3. Close FRONT obstacle (F = 85 mm < 115 mm): skips scan, pivots in place immediately. */
     obstacle_avoidance_reset(&avoidance);
     scan(&avoidance, 5u, 800u, 85u, 600u);
     assert(step(&avoidance, 5u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
@@ -480,7 +492,7 @@ static void test_close_left_and_right_obstacles_never_freeze(void)
     assert(step(&avoidance, 150u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
     assert(avoidance.side == -1);
     const AvoidanceCommand pivot_front = obstacle_avoidance_step(&avoidance, 155u, 0, 0, &white);
-    assert(pivot_front.action == AVOID_DRIVE && pivot_front.left_pwm == -300 && pivot_front.right_pwm == 300);
+    assert(pivot_front.action == AVOID_DRIVE && pivot_front.left_pwm == -255 && pivot_front.right_pwm == 255);
 }
 
 static LineFollowResult make_line_result(uint8_t mask)
@@ -503,7 +515,7 @@ static LineFollowResult make_line_result(uint8_t mask)
             ++count;
         }
     }
-    if (count > 3 || count != last - first + 1) {
+    if (count > 4 || count != last - first + 1) {
         r.status = LINE_FOLLOW_AMBIGUOUS;
         return r;
     }
@@ -551,6 +563,7 @@ static void test_steep_reentry_aligns_before_resuming_and_rejects_dark_floor(voi
         const LineFollowResult line_in = make_line_result(mask);
         const AvoidanceCommand cmd = obstacle_avoidance_step(
             &avoidance, now, (int32_t)lround(left_mm), (int32_t)lround(right_mm), &line_in);
+        assert_no_reverse(&cmd);
         if (avoidance.phase == AVOID_ALIGN) {
             entered_align = true;
         }
@@ -596,6 +609,7 @@ static void test_steep_reentry_aligns_before_resuming_and_rejects_dark_floor(voi
         dist += 3;
         scan(&avoidance, now, 4500u, 4500u, 4500u);
         const AvoidanceCommand cmd = obstacle_avoidance_step(&avoidance, now, dist, dist, &wide);
+        assert_no_reverse(&cmd);
         assert(cmd.action != AVOID_RESUME_TRACK && avoidance.phase != AVOID_STOPPED);
         if (avoidance.phase == AVOID_REJOIN) {
             rejected_to_rejoin = true;
@@ -603,6 +617,188 @@ static void test_steep_reentry_aligns_before_resuming_and_rejects_dark_floor(voi
         }
     }
     assert(rejected_to_rejoin && avoidance.dark_floor_retries == 1u);
+}
+
+static void test_median3_never_delays_emergency_brake(void)
+{
+    /* After 3 clear readings, a single 56 mm reading must brake immediately without 160 ms median3 lag. */
+    ObstacleAvoidance avoidance = {0};
+    uint32_t now = 10u;
+    for (int k = 0; k < 3; ++k, now += 40u) {
+        scan(&avoidance, now, 1000u, 1000u, 1000u);
+    }
+    assert(step(&avoidance, now) == AVOID_USE_TRACK);
+
+    now += 40u;
+    record(&avoidance, PA6_SONAR_FRONT, 56u, now);
+    assert(step(&avoidance, now) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
+
+    /* Single noisy 250 mm echo only slows; if next echo is clear, it does NOT enter AVOID_CHECK. */
+    obstacle_avoidance_reset(&avoidance);
+    now = 10u;
+    for (int k = 0; k < 3; ++k, now += 40u) {
+        scan(&avoidance, now, 1000u, 1000u, 1000u);
+    }
+    now += 40u;
+    record(&avoidance, PA6_SONAR_FRONT, 250u, now);
+    assert(step(&avoidance, now) == AVOID_LIMIT_TRACK);
+    now += 80u;
+    record(&avoidance, PA6_SONAR_FRONT, 1000u, now);
+    assert(step(&avoidance, now) == AVOID_USE_TRACK && avoidance.phase == AVOID_FOLLOW);
+}
+
+static void test_face_hug_escapes_without_reversing(void)
+{
+    /* Reproduce 2026-12-09 blackbox #2: F = 37 mm <= HARD_CONTACT_MM (50 mm), L = 1109 mm, R = CLR.
+     * Rules forbid reversing; car must escape via in-place pivot without AVOID_NO_SPACE or reversing. */
+    ObstacleAvoidance avoidance = {0};
+    scan(&avoidance, 10u, 1109u, 37u, 4500u);
+    assert(step(&avoidance, 10u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
+    scan(&avoidance, 160u, 1109u, 37u, 4500u);
+    assert(step(&avoidance, 160u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
+    assert(avoidance.side == 1);
+
+    int32_t l_mm = 0, r_mm = 0;
+    uint32_t now = 160u;
+    bool reached_pass = false;
+    for (unsigned i = 0u; i < 200u; ++i) {
+        now += 5u;
+        const uint16_t f_sim = (l_mm - r_mm) >= 120 ? 4500u : 37u;
+        scan(&avoidance, now, 1109u, f_sim, 4500u);
+        const AvoidanceCommand cmd = obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &white);
+        assert_no_reverse(&cmd);
+        assert(avoidance.phase != AVOID_STOPPED);
+        if (avoidance.phase == AVOID_PASS) {
+            reached_pass = true;
+            break;
+        }
+        if (cmd.action == AVOID_DRIVE) {
+            l_mm += cmd.left_pwm > 100 ? 2 : (cmd.left_pwm < -100 ? -2 : 0);
+            r_mm += cmd.right_pwm > 100 ? 2 : (cmd.right_pwm < -100 ? -2 : 0);
+        }
+    }
+    assert(reached_pass);
+}
+
+static void test_progressive_small_angle_expands_dynamically_for_wide_obstacle(void)
+{
+    /* F = 240 mm starts with small ~28 deg turn-out (target ~71 mm), then dynamically expands past 45 deg
+     * during SHIFT_OUT / PASS if a wide obstacle still blocks the front-inner corner. */
+    ObstacleAvoidance avoidance = {0};
+    scan(&avoidance, 10u, 180u, 240u, 1000u);
+    assert(step(&avoidance, 10u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
+    scan(&avoidance, 160u, 180u, 240u, 1000u);
+    assert(step(&avoidance, 160u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
+    assert(avoidance.side == 1);
+    assert(avoidance.target_yaw_scaled == 71 * 1000);
+
+    int32_t l_mm = 0, r_mm = 0;
+    uint32_t now = 160u;
+    while (avoidance.phase == AVOID_TURN_OUT) {
+        now += 5u;
+        const AvoidanceCommand cmd = obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &white);
+        assert_no_reverse(&cmd);
+        if (cmd.action == AVOID_DRIVE) {
+            l_mm += 2;
+            r_mm -= 2;
+        }
+    }
+    assert(avoidance.phase == AVOID_SHIFT_OUT);
+    assert((l_mm - r_mm) >= 65 && (l_mm - r_mm) <= 78); /* Small ~28 deg initial angle! */
+
+    /* Wide obstacle triggers front < 240 -> dynamic outward expansion past 45 deg (yaw > 115 mm). */
+    for (unsigned i = 0u; i < 60u && (l_mm - r_mm) < 120; ++i) {
+        now += 5u;
+        scan(&avoidance, now, 150u, 155u, 1000u);
+        const AvoidanceCommand cmd = obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &white);
+        assert_no_reverse(&cmd);
+        assert(avoidance.phase != AVOID_STOPPED);
+        if (cmd.action == AVOID_DRIVE) {
+            l_mm += cmd.left_pwm >= 200 ? 2 : (cmd.left_pwm <= -200 ? -2 : 1);
+            r_mm += cmd.right_pwm >= 200 ? 2 : (cmd.right_pwm <= -200 ? -2 : 1);
+        }
+    }
+    assert((l_mm - r_mm) >= 115);
+}
+
+static void test_post_bypass_directional_suppression(void)
+{
+    /* Bypassed RIGHT (side = +1) -> old obstacle is LEFT, opposite/new side is RIGHT.
+     * Post-bypass suppresses regular triggers ONLY on LEFT, while keeping FRONT, RIGHT,
+     * and emergency <= 95 mm on LEFT active from 0 mm. */
+    ObstacleAvoidance avoidance = {0};
+    avoidance.phase = AVOID_FOLLOW;
+    avoidance.side = 1;
+    avoidance.post_bypass = true;
+    avoidance.entry_left_mm = 0;
+    avoidance.entry_right_mm = 0;
+
+    uint32_t now = 10u;
+    for (int k = 0; k < 3; ++k, now += 40u) {
+        scan(&avoidance, now, 190u, 800u, 800u);
+    }
+    /* Old side = 190 mm (< 230) is suppressed at 100 mm (soft-limit 220) and 350 mm (full track). */
+    assert(obstacle_avoidance_step(&avoidance, now, 100, 100, &centered).action == AVOID_LIMIT_TRACK);
+    now += 40u;
+    scan(&avoidance, now, 190u, 800u, 800u);
+    assert(obstacle_avoidance_step(&avoidance, now, 350, 350, &centered).action == AVOID_USE_TRACK);
+    assert(avoidance.phase == AVOID_FOLLOW);
+
+    /* Case A: New obstacle straight ahead (FRONT = 80 mm) at 100 mm after rejoin triggers immediately! */
+    ObstacleAvoidance a_front = avoidance;
+    a_front.entry_left_mm = 350;
+    a_front.entry_right_mm = 350;
+    now += 40u;
+    scan(&a_front, now, 210u, 80u, 800u);
+    assert(obstacle_avoidance_step(&a_front, now, 450, 450, &centered).action == AVOID_BRAKE);
+    assert(a_front.phase == AVOID_CHECK);
+
+    /* Case B: New obstacle on opposite side (RIGHT = 150 mm) at 100 mm & 500 mm triggers immediately! */
+    ObstacleAvoidance a_opp = avoidance;
+    a_opp.entry_left_mm = 350;
+    a_opp.entry_right_mm = 350;
+    now += 40u;
+    scan(&a_opp, now, 210u, 800u, 150u);
+    assert(obstacle_avoidance_step(&a_opp, now, 450, 450, &centered).action == AVOID_BRAKE);
+    assert(a_opp.phase == AVOID_CHECK);
+
+    /* Case C: Emergency <= 95 mm even on the old-obstacle side triggers AVOID_CHECK immediately! */
+    ObstacleAvoidance a_emerg = avoidance;
+    now += 40u;
+    scan(&a_emerg, now, 90u, 800u, 800u);
+    assert(obstacle_avoidance_step(&a_emerg, now, 400, 400, &centered).action == AVOID_BRAKE);
+    assert(a_emerg.phase == AVOID_CHECK);
+}
+
+static void test_grazing_contact_requires_align_not_fast_handoff(void)
+{
+    /* 1. Frame 1 touches outer sensor (0x01, err=-42), Frame 2 catches edge (0x07, err=-30):
+     * must enter AVOID_ALIGN instead of fast-handing off back to AVOID_FOLLOW! */
+    ObstacleAvoidance avoidance = {0};
+    scan(&avoidance, 10u, 800u, 800u, 800u);
+    avoidance.phase = AVOID_REJOIN;
+    avoidance.side = 1;
+    avoidance.left_line = true;
+    avoidance.entry_yaw_mm = 0;
+
+    const LineFollowResult f1 = make_line_result(0x01u); /* CH1 edge only */
+    const LineFollowResult f2 = make_line_result(0x07u); /* CH1..3, err=-30 mm */
+    assert(obstacle_avoidance_step(&avoidance, 15u, 0, 0, &f1).action == AVOID_DRIVE);
+    assert(obstacle_avoidance_step(&avoidance, 20u, 2, 2, &f2).action == AVOID_BRAKE);
+    assert(avoidance.phase == AVOID_ALIGN);
+
+    /* 2. Frame 1 touches edge (0x01), Frame 2 hits center (0x18): 1 centered frame is NOT enough
+     * for fast handoff; must either require 3 centered frames or enter AVOID_ALIGN after 2 contact frames. */
+    obstacle_avoidance_reset(&avoidance);
+    scan(&avoidance, 10u, 800u, 800u, 800u);
+    avoidance.phase = AVOID_REJOIN;
+    avoidance.side = 1;
+    avoidance.left_line = true;
+    avoidance.entry_yaw_mm = 0;
+
+    assert(obstacle_avoidance_step(&avoidance, 15u, 0, 0, &f1).action == AVOID_DRIVE);
+    assert(obstacle_avoidance_step(&avoidance, 20u, 2, 2, &centered).action == AVOID_DRIVE);
+    assert(avoidance.phase == AVOID_REJOIN); /* Did NOT prematurely resume on single centered frame! */
 }
 
 int main(void)
@@ -618,7 +814,11 @@ int main(void)
     test_detour_and_timeout(-1, true);
     test_detour_and_timeout(1, true);
     test_detour_and_timeout(1, false);
-    test_adaptive_radius();
-    puts("All curve-aware arc-orbit obstacle avoidance tests passed");
+    test_median3_never_delays_emergency_brake();
+    test_face_hug_escapes_without_reversing();
+    test_progressive_small_angle_expands_dynamically_for_wide_obstacle();
+    test_post_bypass_directional_suppression();
+    test_grazing_contact_requires_align_not_fast_handoff();
+    puts("All progressive curve-aware obstacle avoidance tests passed");
     return 0;
 }

@@ -8,14 +8,21 @@
 typedef struct { volatile uint32_t CRL, CRH, IDR, ODR, BSRR, BRR, LCKR; } GPIO_TypeDef;
 typedef struct { volatile uint32_t SR, DR, BRR, CR1, CR2, CR3, GTPR; } USART_TypeDef;
 typedef struct { volatile uint32_t CR, CFGR, CIR, APB2RSTR, APB1RSTR, AHBENR, APB2ENR, APB1ENR, BDCR, CSR; } RCC_TypeDef;
+typedef struct { volatile uint32_t EVCR, MAPR; } AFIO_TypeDef;
+typedef struct { volatile uint32_t CR1, CR2, SMCR, DIER, SR, EGR, CCMR1, CCMR2, CCER, CNT; } TIM_TypeDef;
 
 static GPIO_TypeDef fake_gpioa, fake_gpiob;
 static USART_TypeDef fake_usart2;
 static RCC_TypeDef fake_rcc;
+static AFIO_TypeDef fake_afio;
+static TIM_TypeDef fake_tim3, fake_tim4;
 #define GPIOA (&fake_gpioa)
 #define GPIOB (&fake_gpiob)
 #define USART2 (&fake_usart2)
 #define RCC (&fake_rcc)
+#define AFIO (&fake_afio)
+#define TIM3 (&fake_tim3)
+#define TIM4 (&fake_tim4)
 
 #define RCC_APB2ENR_IOPAEN   (1u << 2)
 #define RCC_APB1ENR_USART2EN (1u << 17)
@@ -141,6 +148,9 @@ static void reset_state(void)
     memset(&fake_gpiob, 0, sizeof fake_gpiob);
     memset(&fake_usart2, 0, sizeof fake_usart2);
     memset(&fake_rcc, 0, sizeof fake_rcc);
+    memset(&fake_afio, 0, sizeof fake_afio);
+    memset(&fake_tim3, 0, sizeof fake_tim3);
+    memset(&fake_tim4, 0, sizeof fake_tim4);
     fake_usart2.SR = USART_SR_TXE;
     irq_mask = 0u;
     motor_armed = false;
@@ -184,18 +194,18 @@ static void test_gray_and_sonar_tracking(void)
     assert(fake_usart2.BRR == (8000000u + 57600u) / 115200u);
     assert(fake_usart2.CR1 == (USART_CR1_UE | USART_CR1_TE | USART_CR1_RE));
 
-    /* All white first, then CH5 on PA7 only, then all remaining channels black. */
+    /* All white first, then CH5 on PA4 only, then all remaining channels black. */
     set_gray(0u, 0u);
     pin_check_step(simulated_ms);
     assert(gray_seen_white == 0xFFu && gray_seen_black == 0x00u);
 
-    set_gray(1u << 7, 0u); /* CH5 = PA7 */
+    set_gray(1u << 4, 0u); /* CH5 = PA4 */
     pin_check_step(simulated_ms);
     assert(gray_last_black == (1u << 4));
     assert(gray_seen_black == (1u << 4));
 
     set_gray((1u << 5) | (1u << 12) | (1u << 15),
-             (1u << 10) | (1u << 11) | (1u << 8) | (1u << 9));
+             (1u << 10) | (1u << 11) | (1u << 8) | (1u << 1));
     pin_check_step(simulated_ms);
     assert((gray_seen_black & gray_seen_white) == 0xFFu);
 

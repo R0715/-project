@@ -28,6 +28,7 @@ typedef struct {
 
 typedef struct {
     uint16_t mm;
+    uint16_t raw_mm;
     uint16_t history[3];
     uint32_t sample_ms;
     uint8_t history_count;
@@ -64,6 +65,7 @@ typedef struct {
     int64_t lateral_scaled;
     uint16_t pass_mm;
     uint16_t radius_mm;
+    uint16_t rejoin_travel_mm;
     uint16_t scan_left_front_mm;
     uint16_t scan_right_front_mm;
     uint16_t scan_left_side_mm;
@@ -75,6 +77,7 @@ typedef struct {
     uint8_t dark_floor_retries;
     uint8_t white_frames;
     uint8_t centered_frames;
+    uint8_t contact_frames;
     bool stepped;
     bool missing;
     bool left_line;

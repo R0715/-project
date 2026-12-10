@@ -62,21 +62,23 @@ static void set_gray(uint16_t black_a, uint16_t black_b)
 }
 
 #if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
-#define CH5_A (1u << 7)
+#define CH4_B (1u << 1)
+#define CH5_A (1u << 4)
 #define CH5_B 0u
 #else
+#define CH4_B (1u << 9)
 #define CH5_A 0u
 #define CH5_B (1u << 5)
 #endif
 
 static void set_centered_line(void)
 {
-    set_gray(CH5_A, (1u << 9) | CH5_B); /* CH4 and CH5 */
+    set_gray(CH5_A, CH4_B | CH5_B); /* CH4 and CH5 */
 }
 
 static void set_ch1_corner(void)
 {
-    set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | (1u << 9) | CH5_B);
+    set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | CH4_B | CH5_B);
 }
 
 static void set_ch8_corner(void)
@@ -170,14 +172,14 @@ static void test_edge_corner(void)
     set_gray(0, (1u << 11) | (1u << 8)); /* CH2 and CH3 */
     advance(SAMPLE_MS, true);
     assert(corner.direction == CORNER_NONE);
-    assert(pwm_left == (CH1_IS_LEFT ? 190 : 310));
-    assert(pwm_right == (CH1_IS_LEFT ? 310 : 190));
+    assert(pwm_left == (CH1_IS_LEFT ? 160 : 340));
+    assert(pwm_right == (CH1_IS_LEFT ? 340 : 160));
 
     set_gray(0, 1u << 10); /* CH1 only */
     advance((CORNER_EDGE_SAMPLES - 1) * SAMPLE_MS, true);
     assert(corner.direction == CORNER_NONE);
-    assert(pwm_left == (CH1_IS_LEFT ? 90 : 310));
-    assert(pwm_right == (CH1_IS_LEFT ? 310 : 90));
+    assert(pwm_left == (CH1_IS_LEFT ? 120 : 280));
+    assert(pwm_right == (CH1_IS_LEFT ? 280 : 120));
     if (LINE_LOSS_CONFIRM_MS == 0) {
         set_centered_line();
     } else {
@@ -247,28 +249,28 @@ static void test_slow_probe(void)
     set_gray(0, 0);
     advance(SAMPLE_MS + LOSS_CONFIRM_SAMPLE_DELAY_MS - 1u, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_IDLE);
-    assert(pwm_left == (CH1_IS_LEFT ? 190 : 310));
-    assert(pwm_right == (CH1_IS_LEFT ? 310 : 190));
+    assert(pwm_left == (CH1_IS_LEFT ? 160 : 340));
+    assert(pwm_right == (CH1_IS_LEFT ? 340 : 160));
 
     advance(1, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_PROBE);
-    assert(pwm_left == (CH1_IS_LEFT ? 110 : 180));
-    assert(pwm_right == (CH1_IS_LEFT ? 180 : 110));
+    assert(pwm_left == (CH1_IS_LEFT ? 80 : 180));
+    assert(pwm_right == (CH1_IS_LEFT ? 180 : 80));
     report_status(run_state);
     assert(strcmp(uart_output, "PROBE\r\n") == 0);
 
-    set_gray(0, 1u << 9); /* CH4 alone is a valid black-line reading. */
+    set_gray(0, CH4_B); /* CH4 alone is a valid black-line reading. */
     advance(SAMPLE_MS, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_PROBE);
     set_gray(0, 0);
     advance(SAMPLE_MS, true);
-    set_gray(0, 1u << 9);
+    set_gray(0, CH4_B);
     advance(SAMPLE_MS, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_PROBE);
     advance(SAMPLE_MS, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_IDLE && !white_pending);
-    assert(pwm_left == (CH1_IS_LEFT ? 260 : 300));
-    assert(pwm_right == (CH1_IS_LEFT ? 300 : 260));
+    assert(pwm_left == (CH1_IS_LEFT ? 270 : 290));
+    assert(pwm_right == (CH1_IS_LEFT ? 290 : 270));
 
     if (LINE_LOSS_WAIT_MS == 0) {
         start_tracking();
@@ -276,7 +278,7 @@ static void test_slow_probe(void)
         advance(LOSS_STOP_SAMPLE_DELAY_MS, true);
         assert(run_state == DRIVING && recovery_phase == RECOVERY_PROBE);
         assert(pwm_left == 180 && pwm_right == 180);
-        set_gray(0, 1u << 9);
+        set_gray(0, CH4_B);
         advance(SAMPLE_MS, true);
         assert_braking(LINE_LOST);
         set_centered_line();
@@ -316,16 +318,16 @@ static void test_braked_wait(void)
     report_status(run_state);
     assert(strcmp(uart_output, "WAIT_LINE\r\n") == 0);
 
-    set_gray(CH5_A, (1u << 9) | CH5_B | (1u << 8) | (1u << 11));
+    set_gray(CH5_A, (1u << 10) | CH4_B | CH5_B);
     advance(SAMPLE_MS, true); /* Ignore an ambiguous shape while braked. */
     assert(run_state == DRIVING && recovery_phase == RECOVERY_WAIT);
-    set_gray(0, 1u << 9);
+    set_gray(0, CH4_B);
     advance(SAMPLE_MS, true);
     assert(recovery_phase == RECOVERY_WAIT && pwm_left == 0 && pwm_right == 0);
     advance(SAMPLE_MS, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_IDLE);
-    assert(pwm_left == (CH1_IS_LEFT ? 260 : 300));
-    assert(pwm_right == (CH1_IS_LEFT ? 300 : 260));
+    assert(pwm_left == (CH1_IS_LEFT ? 270 : 290));
+    assert(pwm_right == (CH1_IS_LEFT ? 290 : 270));
 
     start_tracking();
     set_gray(0, 0);
@@ -387,7 +389,7 @@ int main(void)
     assert(run_state == DRIVING && !ambiguous_pending);
 
     /* Persistent ambiguous input beyond AMBIGUOUS_CONFIRM_MS brakes and latches LINE_AMBIGUOUS. */
-    set_gray(CH5_A, (1u << 9) | CH5_B | (1u << 8) | (1u << 11));
+    set_gray(0u, (1u << 10) | (1u << 8) | CH4_B);
     advance(AMBIGUOUS_CONFIRM_MS, true);
     assert(run_state == DRIVING);
     advance(SAMPLE_MS, true);
