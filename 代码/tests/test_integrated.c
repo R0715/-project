@@ -150,7 +150,7 @@ static void test_track_and_corner(void)
 
 static void detect_front_obstacle(void)
 {
-    set_range(PA6_SONAR_FRONT, PA6_SONAR_ECHO, 250u);
+    set_range(PA6_SONAR_FRONT, PA6_SONAR_ECHO, 220u);
     next_reading(PA6_SONAR_FRONT);
     assert(avoidance.phase == AVOID_FOLLOW && pwm_left == 220 && pwm_right == 220);
     next_reading(PA6_SONAR_FRONT);

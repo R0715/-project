@@ -1,7 +1,7 @@
 #include "obstacle_avoidance.h"
 
 enum {
-    FRONT_TRIGGER_MM = 280,
+    FRONT_TRIGGER_MM = 230,
     SIDE_TRIGGER_MM = 230,
     FRONT_SLOW_MM = 380,
     SIDE_SLOW_MM = 300,
@@ -9,7 +9,9 @@ enum {
     HARD_CONTACT_MM = 50,
     EMERGENCY_MM = 95,
     IMMEDIATE_TRIGGER_MM = 200,
-    TURN_CLEARANCE_MM = 110,
+    CLOSE_HOLD_MM = 140,
+    CLOSE_HOLD_MS = 450,
+    SIDE_PREFERENCE_MARGIN_MM = 150,
     FREE_SIDE_MM = 250,
     DRIVE_FRONT_CLEARANCE_MM = 160,
     DRIVE_OUTER_CLEARANCE_MM = 130,
@@ -45,15 +47,16 @@ enum {
     OPEN_PASS_PWM = 230,
     OPEN_PASS_FRONT_MM = 400,
     OPEN_PASS_OUTER_MM = 350,
-    REJOIN_PWM = 195,
+    REJOIN_PWM = 180,
     HEADING_PWM_LIMIT = 85,
+    REJOIN_HEADING_PWM_LIMIT = 70,
     HEADING_GAIN = 6,
     AVOID_PWM_MAX = 340,
 
     /* V18 dimensions & progressive curve-safe dynamic arc-orbit parameters. */
     WHEEL_TRACK_MM = 147,
     YAW_SCALE = 1000,
-    SCAN_YAW_MM = WHEEL_TRACK_MM * 314 / 1000,            /* ~18 degrees in-place scan. */
+    SCAN_YAW_MM = WHEEL_TRACK_MM * 524 / 1000,            /* ~30 degrees in-place scan. */
     OUT_YAW_SMALL_MM = WHEEL_TRACK_MM * 489 / 1000,       /* ~28 degrees gentle initial pivot. */
     OUT_YAW_MED_MM = WHEEL_TRACK_MM * 733 / 1000,         /* ~42 degrees medium initial pivot. */
     OUT_YAW_CLOSE_MM = WHEEL_TRACK_MM * 1222 / 1000,      /* ~70 degrees close face-hug pivot (no reverse). */
@@ -71,7 +74,7 @@ enum {
     DYNAMIC_OUT_RADIUS_MM = 215,                          /* Responsive outward steering when front/inner tight. */
     ORBIT_RADIUS_MM = 230,                                /* Controlled inward arc around obstacle. */
     HUG_OUT_RADIUS_MM = 340,                              /* Gentle outward push if inner sonar too close. */
-    REJOIN_ARC_RADIUS_MM = 230,                           /* Continuous inward arc back to track. */
+    REJOIN_ARC_RADIUS_MM = 245,                           /* Continuous inward arc back to track. */
     MIN_CLEAR_LATERAL_MM = 120,                           /* Minimum lateral clearance before curving inward. */
     PASS_INWARD_FALLBACK_ARC_MM = 190,
     MIN_REACQUIRE_ARC_MM = 150,                           /* Minimum orbit arc before re-accepting black line. */
@@ -84,8 +87,9 @@ enum {
     ALIGN_TIMEOUT_MS = 4000,
     ALIGN_FAST_LOCK_MM = 65,
     ALIGN_ADVANCE_MM = 85,
-    ALIGN_ADVANCE_PWM = 195,
-    ALIGN_TURN_PWM = 235,
+    ALIGN_LOST_AFTER_MM = 12,
+    ALIGN_ADVANCE_PWM = 180,
+    ALIGN_TURN_PWM = 205,
     ALIGN_CONFIRM_FRAMES = 2,
     ALIGN_LOCK_FRAMES = 2,
     MAX_DARK_FLOOR_RETRIES = 2,
@@ -134,6 +138,12 @@ static uint16_t effective_range_mm(const AvoidanceRange *range)
     return min_u16(range->raw_mm, range->mm);
 }
 
+static uint16_t recent_close_mm(const AvoidanceRange *range, uint32_t now)
+{
+    return range->close_mm != 0u && now - range->close_sample_ms < CLOSE_HOLD_MS
+               ? range->close_mm : UINT16_MAX;
+}
+
 static void reset_range_filters(ObstacleAvoidance *avoidance)
 {
     for (unsigned i = 0u; i < sizeof avoidance->ranges / sizeof avoidance->ranges[0]; ++i) {
@@ -178,6 +188,10 @@ void obstacle_avoidance_record(ObstacleAvoidance *avoidance, const Pa6SonarReadi
     }
 
     range->raw_mm = raw_mm;
+    if (raw_mm <= CLOSE_HOLD_MM) {
+        range->close_mm = raw_mm;
+        range->close_sample_ms = reading->sample_ms;
+    }
     range->history[range->history_idx] = raw_mm;
     range->history_idx = (uint8_t)((range->history_idx + 1u) % 3u);
     if (range->history_count < 3u) {
@@ -284,13 +298,13 @@ static int16_t clamp_pwm(int32_t value)
     return (int16_t)value;
 }
 
-static AvoidanceCommand hold_heading(int16_t pwm, int64_t error_mm)
+static AvoidanceCommand hold_heading(int16_t pwm, int64_t error_mm, int16_t correction_limit)
 {
     int64_t correction = HEADING_GAIN * error_mm;
-    if (correction > HEADING_PWM_LIMIT) {
-        correction = HEADING_PWM_LIMIT;
-    } else if (correction < -HEADING_PWM_LIMIT) {
-        correction = -HEADING_PWM_LIMIT;
+    if (correction > correction_limit) {
+        correction = correction_limit;
+    } else if (correction < -correction_limit) {
+        correction = -correction_limit;
     }
     return drive(clamp_pwm((int32_t)pwm + (int32_t)correction),
                  clamp_pwm((int32_t)pwm - (int32_t)correction));
@@ -419,10 +433,14 @@ static AvoidanceCommand check_obstacle(ObstacleAvoidance *avoidance, uint32_t no
     if (elapsed < SETTLE_MS || !sampled_after_brake(avoidance, now)) {
         return brake;
     }
+    const uint16_t recent_left = recent_close_mm(&avoidance->ranges[PA6_SONAR_LEFT], now);
+    const uint16_t recent_front = recent_close_mm(&avoidance->ranges[PA6_SONAR_FRONT], now);
+    const uint16_t recent_right = recent_close_mm(&avoidance->ranges[PA6_SONAR_RIGHT], now);
     if (avoidance->ranges[PA6_SONAR_FRONT].raw_mm > FRONT_TRIGGER_MM + RELEASE_MARGIN_MM &&
         avoidance->ranges[PA6_SONAR_LEFT].raw_mm > SIDE_TRIGGER_MM + RELEASE_MARGIN_MM &&
         avoidance->ranges[PA6_SONAR_RIGHT].raw_mm > SIDE_TRIGGER_MM + RELEASE_MARGIN_MM) {
-        if (blocked(avoidance) ||
+        if (recent_left != UINT16_MAX || recent_front != UINT16_MAX ||
+            recent_right != UINT16_MAX || blocked(avoidance) ||
             avoidance->ranges[PA6_SONAR_FRONT].mm <= FRONT_TRIGGER_MM + RELEASE_MARGIN_MM ||
             avoidance->ranges[PA6_SONAR_LEFT].mm <= SIDE_TRIGGER_MM + RELEASE_MARGIN_MM ||
             avoidance->ranges[PA6_SONAR_RIGHT].mm <= SIDE_TRIGGER_MM + RELEASE_MARGIN_MM) {
@@ -431,8 +449,8 @@ static AvoidanceCommand check_obstacle(ObstacleAvoidance *avoidance, uint32_t no
         return enter(avoidance, AVOID_FOLLOW, now, left_mm, right_mm);
     }
     const uint16_t front_now = effective_range_mm(&avoidance->ranges[PA6_SONAR_FRONT]);
-    const uint16_t left = effective_range_mm(&avoidance->ranges[PA6_SONAR_LEFT]);
-    const uint16_t right = effective_range_mm(&avoidance->ranges[PA6_SONAR_RIGHT]);
+    const uint16_t left = min_u16(recent_left, effective_range_mm(&avoidance->ranges[PA6_SONAR_LEFT]));
+    const uint16_t right = min_u16(recent_right, effective_range_mm(&avoidance->ranges[PA6_SONAR_RIGHT]));
     const bool left_free = left >= FREE_SIDE_MM;
     const bool right_free = right >= FREE_SIDE_MM;
     /* Reversing is forbidden by rule: only hold in brake if both sides lack space. */
@@ -475,7 +493,7 @@ static AvoidanceCommand check_obstacle(ObstacleAvoidance *avoidance, uint32_t no
         return enter_turn_out(avoidance, chosen_side, front_now, now, left_mm, right_mm);
     }
 
-    /* Curve direction uncertain: run an in-place +-18 deg scan and return to exact 0 deg. */
+    /* No clear bypass side: scan both directions and return to the starting heading. */
     avoidance->pass_mm = front_now > 400u ? 400u : front_now;
     avoidance->scan_stage = 0u;
     avoidance->scan_line_hint = 0;
@@ -598,7 +616,7 @@ static AvoidanceCommand scan_in_place(ObstacleAvoidance *avoidance, const LineFo
         }
         if (now - avoidance->scan_dwell_ms >= SCAN_DWELL_MS) {
             avoidance->scan_left_front_mm = avoidance->ranges[PA6_SONAR_FRONT].mm;
-            avoidance->scan_left_side_mm = avoidance->ranges[PA6_SONAR_LEFT].mm;
+            avoidance->scan_left_side_mm = min_u16(avoidance->scan_left_side_mm, left_now);
             avoidance->scan_stage = 2u;
         }
         return brake;
@@ -621,20 +639,30 @@ static AvoidanceCommand scan_in_place(ObstacleAvoidance *avoidance, const LineFo
         }
         if (now - avoidance->scan_dwell_ms >= SCAN_DWELL_MS) {
             avoidance->scan_right_front_mm = avoidance->ranges[PA6_SONAR_FRONT].mm;
-            avoidance->scan_right_side_mm = avoidance->ranges[PA6_SONAR_RIGHT].mm;
+            avoidance->scan_right_side_mm = min_u16(avoidance->scan_right_side_mm, right_now);
             avoidance->scan_stage = 4u;
         }
         return brake;
 
-    default:
+    case 4u:
         if (!pivot_to(yaw_mm, 0, &cmd)) {
             return cmd;
         }
+        reset_range_filters(avoidance);
+        avoidance->scan_stage = 5u;
+        avoidance->scan_dwell_ms = now;
+        return brake;
+
+    default:
+        if (now - avoidance->ranges[PA6_SONAR_LEFT].sample_ms >= now - avoidance->scan_dwell_ms ||
+            now - avoidance->ranges[PA6_SONAR_RIGHT].sample_ms >= now - avoidance->scan_dwell_ms) {
+            return brake;
+        }
         {
-            const bool l_ok = avoidance->scan_left_side_mm >= FREE_SIDE_MM &&
-                              left_now >= TURN_CLEARANCE_MM;
-            const bool r_ok = avoidance->scan_right_side_mm >= FREE_SIDE_MM &&
-                              right_now >= TURN_CLEARANCE_MM;
+            const uint16_t left_clearance = min_u16(avoidance->scan_left_side_mm, left_now);
+            const uint16_t right_clearance = min_u16(avoidance->scan_right_side_mm, right_now);
+            const bool l_ok = left_clearance >= FREE_SIDE_MM;
+            const bool r_ok = right_clearance >= FREE_SIDE_MM;
             if (!l_ok && !r_ok) {
                 return stop(avoidance, AVOID_NO_SPACE);
             }
@@ -646,19 +674,29 @@ static AvoidanceCommand scan_in_place(ObstacleAvoidance *avoidance, const LineFo
             } else {
                 const uint32_t lf = avoidance->scan_left_front_mm;
                 const uint32_t rf = avoidance->scan_right_front_mm;
-                if (rf > lf + 80u) {
+                if (left_clearance < SIDE_SLOW_MM &&
+                    (uint32_t)right_clearance >= (uint32_t)left_clearance + SIDE_PREFERENCE_MARGIN_MM) {
+                    chosen_side = 1;
+                } else if (right_clearance < SIDE_SLOW_MM &&
+                           (uint32_t)left_clearance >= (uint32_t)right_clearance + SIDE_PREFERENCE_MARGIN_MM) {
+                    chosen_side = -1;
+                } else if (rf > lf + 80u) {
                     /* Left peek saw the obstacle closer than right peek: bypass to the open right side. */
                     chosen_side = 1;
                 } else if (lf > rf + 80u) {
                     /* Right peek saw the obstacle closer than left peek: bypass to the open left side. */
                     chosen_side = -1;
+                } else if ((uint32_t)left_clearance >= (uint32_t)right_clearance + 150u) {
+                    chosen_side = -1;
+                } else if ((uint32_t)right_clearance >= (uint32_t)left_clearance + 150u) {
+                    chosen_side = 1;
                 } else if (avoidance->scan_line_hint != 0) {
                     chosen_side = avoidance->scan_line_hint;
                 } else {
                     const uint32_t l_score =
-                        (uint32_t)avoidance->scan_left_side_mm + (lf > 2000u ? 1000u : lf / 2u);
+                        (uint32_t)left_clearance + (lf > 2000u ? 1000u : lf / 2u);
                     const uint32_t r_score =
-                        (uint32_t)avoidance->scan_right_side_mm + (rf > 2000u ? 1000u : rf / 2u);
+                        (uint32_t)right_clearance + (rf > 2000u ? 1000u : rf / 2u);
                     const uint32_t diff = l_score > r_score ? l_score - r_score : r_score - l_score;
                     if (diff < 120u && avoidance->curve_bias <= -CURVE_BIAS_THRESHOLD) {
                         chosen_side = -1;
@@ -711,7 +749,9 @@ static AvoidanceCommand align_on_line(ObstacleAvoidance *avoidance, const LineFo
         } else {
             avoidance->centered_frames = 0u;
         }
-        if (forward_twice_mm >= 2 * ALIGN_ADVANCE_MM) {
+        const bool lost_ambiguous_contact = avoidance->align_entry_ambiguous &&
+            black_count == 0u && forward_twice_mm >= 2 * ALIGN_LOST_AFTER_MM;
+        if (forward_twice_mm >= 2 * ALIGN_ADVANCE_MM || lost_ambiguous_contact) {
             if (black_count >= 6u && avoidance->dark_floor_retries < MAX_DARK_FLOOR_RETRIES) {
                 /* Crossed off a white track mat onto a wide dark floor (>60 mm), not a 20 mm tape:
                  * stay in avoidance and curve sharper inward back onto the mat! */
@@ -730,7 +770,7 @@ static AvoidanceCommand align_on_line(ObstacleAvoidance *avoidance, const LineFo
             avoidance->centered_frames = 0u;
             return brake;
         }
-        return hold_heading(ALIGN_ADVANCE_PWM, avoidance->align_start_yaw_mm - measured_yaw);
+        return hold_heading(ALIGN_ADVANCE_PWM, avoidance->align_start_yaw_mm - measured_yaw, REJOIN_HEADING_PWM_LIMIT);
     }
 
     const int64_t lock_limit_mm =
@@ -867,7 +907,7 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
                 avoidance->target_yaw_scaled = (int64_t)avoidance->side * MAX_OUTWARD_YAW_MM * YAW_SCALE;
             }
         }
-        return hold_heading(SHIFT_OUT_PWM, avoidance->target_yaw_scaled / YAW_SCALE - measured_yaw);
+        return hold_heading(SHIFT_OUT_PWM, avoidance->target_yaw_scaled / YAW_SCALE - measured_yaw, HEADING_PWM_LIMIT);
     }
 
     if (phase == AVOID_PASS || phase == AVOID_REJOIN) {
@@ -919,6 +959,7 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
                     avoidance->rejoin_travel_mm =
                         rejoin_mm > UINT16_MAX ? UINT16_MAX : (uint16_t)rejoin_mm;
                     avoidance->align_stage = 0u;
+                    avoidance->align_entry_ambiguous = line->status == LINE_FOLLOW_AMBIGUOUS;
                     avoidance->align_start_yaw_mm = measured_yaw;
                     avoidance->centered_frames = 0u;
                     avoidance->contact_frames = 0u;
@@ -990,7 +1031,8 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
                                inner_clear >= OBSTACLE_HUG_CLEAR_MM;
         const int16_t pwm = avoidance->phase == AVOID_REJOIN ? REJOIN_PWM :
                             (open_pass ? OPEN_PASS_PWM : DRIVE_PWM);
-        return hold_heading(pwm, target_yaw_mm - measured_yaw);
+        return hold_heading(pwm, target_yaw_mm - measured_yaw,
+                            avoidance->phase == AVOID_REJOIN ? REJOIN_HEADING_PWM_LIMIT : HEADING_PWM_LIMIT);
     }
 
     return stop(avoidance, AVOID_PHASE_TIMEOUT);
@@ -1039,10 +1081,10 @@ AvoidanceCommand obstacle_avoidance_step(ObstacleAvoidance *avoidance, uint32_t 
                     ((int64_t)right_mm - avoidance->entry_right_mm);
                 const unsigned old_side = avoidance->side > 0 ? PA6_SONAR_LEFT : PA6_SONAR_RIGHT;
                 const unsigned new_side = avoidance->side > 0 ? PA6_SONAR_RIGHT : PA6_SONAR_LEFT;
-                const bool old_emergency =
-                    effective_range_mm(&avoidance->ranges[old_side]) <= EMERGENCY_MM;
+                const bool old_side_close =
+                    effective_range_mm(&avoidance->ranges[old_side]) <= CLOSE_HOLD_MM;
 
-                if (!old_emergency) {
+                if (!old_side_close) {
                     avoidance->ranges[old_side].blocked = false;
                     avoidance->ranges[old_side].near_count = 0u;
                 }
@@ -1057,7 +1099,7 @@ AvoidanceCommand obstacle_avoidance_step(ObstacleAvoidance *avoidance, uint32_t 
                         effective_range_mm(&avoidance->ranges[PA6_SONAR_FRONT]) <= IMMEDIATE_TRIGGER_MM ||
                         avoidance->ranges[new_side].blocked ||
                         effective_range_mm(&avoidance->ranges[new_side]) <= IMMEDIATE_TRIGGER_MM ||
-                        old_emergency) {
+                        old_side_close) {
                         avoidance->post_bypass = false;
                         return enter(avoidance, AVOID_CHECK, now, left_mm, right_mm);
                     }

@@ -31,6 +31,8 @@ typedef struct {
     uint16_t raw_mm;
     uint16_t history[3];
     uint32_t sample_ms;
+    uint32_t close_sample_ms;
+    uint16_t close_mm;
     uint8_t history_count;
     uint8_t history_idx;
     uint8_t near_count;
@@ -81,6 +83,7 @@ typedef struct {
     bool stepped;
     bool missing;
     bool left_line;
+    bool align_entry_ambiguous;
     bool has_follow_pose;
     bool post_bypass;
     bool post_bypass_side_clear;

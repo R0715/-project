@@ -326,12 +326,13 @@ static uint16_t blackbox_range_mm(const AvoidanceRange *range, uint32_t now)
     if (!range->seen || !range->valid || now - range->sample_ms > AVOIDANCE_RANGE_MAX_AGE_MS) {
         return 0u;
     }
-    return range->mm;
+    return range->raw_mm < range->mm ? range->raw_mm : range->mm;
 }
 
 static void blackbox_log(uint32_t now, RunState state)
 {
-    if (!blackbox_ready || blackbox_count >= BLACKBOX_CAPACITY) {
+    if (!blackbox_ready || blackbox_count >= BLACKBOX_CAPACITY ||
+        (blackbox_count == BLACKBOX_CAPACITY - 1u && state == DRIVING)) {
         return;
     }
     int32_t left = 0, right = 0;

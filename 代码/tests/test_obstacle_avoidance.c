@@ -48,18 +48,23 @@ static void test_confirmation_and_faults(void)
     scan(&avoidance, 5u, 4500u, 4500u, 4500u);
     assert(step(&avoidance, 5u) == AVOID_USE_TRACK);
 
-    record(&avoidance, PA6_SONAR_FRONT, 250u, 10u);
+    record(&avoidance, PA6_SONAR_FRONT, 272u, 6u);
+    assert(step(&avoidance, 6u) == AVOID_LIMIT_TRACK && avoidance.phase == AVOID_FOLLOW);
+    record(&avoidance, PA6_SONAR_FRONT, 248u, 8u);
+    assert(step(&avoidance, 8u) == AVOID_LIMIT_TRACK && avoidance.phase == AVOID_FOLLOW);
+
+    record(&avoidance, PA6_SONAR_FRONT, 220u, 10u);
     const AvoidanceCommand slow_cmd = obstacle_avoidance_step(&avoidance, 10u, 0, 0, &centered);
     assert(slow_cmd.action == AVOID_LIMIT_TRACK && slow_cmd.track_pwm_limit == 220u);
-    record(&avoidance, PA6_SONAR_FRONT, 250u, 10u); /* Same echo. */
-    record(&avoidance, PA6_SONAR_FRONT, 250u, 9u);  /* Stale callback. */
+    record(&avoidance, PA6_SONAR_FRONT, 220u, 10u); /* Same echo. */
+    record(&avoidance, PA6_SONAR_FRONT, 220u, 9u);  /* Stale callback. */
     assert(step(&avoidance, 15u) == AVOID_LIMIT_TRACK);
-    record(&avoidance, PA6_SONAR_FRONT, 250u, 100u);
+    record(&avoidance, PA6_SONAR_FRONT, 220u, 100u);
     assert(step(&avoidance, 100u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
     assert(step(&avoidance, 225u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
 
     /* Release requires two fresh reads beyond the hysteresis band. */
-    scan(&avoidance, 230u, 4500u, 315u, 4500u);
+    scan(&avoidance, 230u, 4500u, 265u, 4500u);
     assert(avoidance.ranges[PA6_SONAR_FRONT].blocked);
     scan(&avoidance, 320u, 4500u, 4500u, 4500u);
     assert(avoidance.ranges[PA6_SONAR_FRONT].blocked);
@@ -314,10 +319,10 @@ static int8_t run_scan_case(uint16_t lf_mm, uint16_t rf_mm, uint16_t l_side_mm,
     for (unsigned i = 0u; i < 450u; ++i) {
         now += 5u;
         const int32_t yaw_mm = l_mm - r_mm;
-        if (yaw_mm <= -40) {
+        if (yaw_mm <= -70) {
             saw_left_pivot = true;
         }
-        if (yaw_mm >= 40) {
+        if (yaw_mm >= 70) {
             saw_right_pivot = true;
         }
         const uint16_t front_mm = yaw_mm <= -35 ? lf_mm : (yaw_mm >= 35 ? rf_mm : 260u);
@@ -801,8 +806,81 @@ static void test_grazing_contact_requires_align_not_fast_handoff(void)
     assert(avoidance.phase == AVOID_REJOIN); /* Did NOT prematurely resume on single centered frame! */
 }
 
+static void test_scan_checks_fresh_centered_side_ranges(void)
+{
+    ObstacleAvoidance avoidance = {
+        .phase = AVOID_SCAN, .scan_stage = 4u, .pass_mm = 215u,
+        .scan_left_side_mm = 4500u, .scan_right_side_mm = 4500u,
+        .scan_left_front_mm = 4500u, .scan_right_front_mm = 4500u,
+        .scan_line_hint = -1,
+    };
+
+    scan(&avoidance, 100u, 4500u, 4500u, 4500u);
+    assert(step(&avoidance, 100u) == AVOID_BRAKE && avoidance.phase == AVOID_SCAN);
+    assert(step(&avoidance, 105u) == AVOID_BRAKE && avoidance.phase == AVOID_SCAN);
+    scan(&avoidance, 110u, 229u, 4500u, 4500u);
+    assert(step(&avoidance, 110u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
+    assert(avoidance.side == 1);
+
+    obstacle_avoidance_reset(&avoidance);
+    avoidance.phase = AVOID_SCAN;
+    avoidance.scan_stage = 4u;
+    avoidance.pass_mm = 215u;
+    avoidance.scan_left_side_mm = 4500u;
+    avoidance.scan_right_side_mm = 4500u;
+    avoidance.scan_left_front_mm = 4500u;
+    avoidance.scan_right_front_mm = 220u; /* Scan front alone favors the left. */
+    avoidance.scan_line_hint = -1;
+    scan(&avoidance, 100u, 4500u, 4500u, 4500u);
+    assert(step(&avoidance, 100u) == AVOID_BRAKE && avoidance.phase == AVOID_SCAN);
+    scan(&avoidance, 110u, 276u, 4500u, 1180u);
+    assert(step(&avoidance, 110u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
+    assert(avoidance.side == 1);
+}
+
+static void test_alignment_brakes_when_line_slips_out_of_view(void)
+{
+    const LineFollowResult contact = { .status = LINE_FOLLOW_AMBIGUOUS, .black_mask = 0x3au };
+    ObstacleAvoidance avoidance = { .phase = AVOID_REJOIN, .side = -1 };
+    scan(&avoidance, 5u, 800u, 800u, 800u);
+    assert(obstacle_avoidance_step(&avoidance, 5u, 0, 0, &contact).action == AVOID_DRIVE);
+    assert(obstacle_avoidance_step(&avoidance, 10u, 0, 0, &contact).action == AVOID_BRAKE);
+    assert(avoidance.phase == AVOID_ALIGN);
+    assert(obstacle_avoidance_step(&avoidance, 15u, 11, 11, &white).action == AVOID_DRIVE);
+    assert(obstacle_avoidance_step(&avoidance, 20u, 12, 12, &white).action == AVOID_BRAKE);
+    assert(avoidance.phase == AVOID_ALIGN && avoidance.align_stage == 1u);
+}
+
+static void test_intermittent_very_close_echo_delays_resume(void)
+{
+    ObstacleAvoidance avoidance = {0};
+    scan(&avoidance, 100u, 800u, 800u, 53u);
+    assert(step(&avoidance, 100u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
+    scan(&avoidance, 280u, 800u, 800u, 4500u);
+    assert(step(&avoidance, 280u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
+    scan(&avoidance, 440u, 800u, 800u, 4500u);
+    assert(step(&avoidance, 440u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
+    scan(&avoidance, 549u, 800u, 800u, 4500u);
+    assert(step(&avoidance, 549u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
+    scan(&avoidance, 550u, 800u, 800u, 4500u);
+    assert(step(&avoidance, 550u) == AVOID_BRAKE && avoidance.phase == AVOID_FOLLOW);
+    assert(step(&avoidance, 555u) == AVOID_USE_TRACK);
+
+    obstacle_avoidance_reset(&avoidance);
+    scan(&avoidance, 100u, 800u, 800u, 53u);
+    assert(step(&avoidance, 100u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
+    scan(&avoidance, 280u, 800u, 800u, 4500u);
+    assert(step(&avoidance, 280u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
+    scan(&avoidance, 400u, 800u, 800u, 31u);
+    assert(step(&avoidance, 400u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
+    assert(avoidance.side == -1);
+}
+
 int main(void)
 {
+    test_intermittent_very_close_echo_delays_resume();
+    test_scan_checks_fresh_centered_side_ranges();
+    test_alignment_brakes_when_line_slips_out_of_view();
     test_confirmation_and_faults();
     test_no_space_and_rollover();
     test_curve_bias_selection();
