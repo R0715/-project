@@ -3,6 +3,7 @@
 #include "motor_stm32.h"
 #include "stm32f1xx.h"
 #include "sys_tick.h"
+#include "vision_uart.h"
 
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
 #include "obstacle_avoidance.h"
@@ -903,6 +904,31 @@ static void report_status(RunState state)
     }
 }
 
+static void report_vision(uint32_t now)
+{
+    VisionSnapshot vis;
+    VisionUart_GetSnapshot(&vis);
+    if (VisionUart_IsFresh(&vis, now, VISION_UART_DEFAULT_TIMEOUT_MS)) {
+        DebugUart_Write("VIS=OK(spd=");
+        DebugUart_Number((int32_t)vis.latest.speed_hint);
+        DebugUart_Write(",obs=");
+        DebugUart_Number((int32_t)vis.latest.obs_side);
+        DebugUart_Write(",off=");
+        DebugUart_Number((int32_t)vis.latest.line_offset);
+        DebugUart_Write(",fin=");
+        DebugUart_Number((vis.latest.flags & VISION_FLAG_FINISH_LINE) != 0u ? 1 : 0);
+        DebugUart_Write(",rx=");
+        DebugUart_Number((int32_t)vis.rx_frames);
+        DebugUart_Write(")\r\n");
+    } else {
+        DebugUart_Write("VIS=TIMEOUT(rx=");
+        DebugUart_Number((int32_t)vis.rx_frames);
+        DebugUart_Write(",bad=");
+        DebugUart_Number((int32_t)vis.bad_checksums);
+        DebugUart_Write(")\r\n");
+    }
+}
+
 int main(void)
 {
     /* The bench test established A-left forward +, B-right forward -. */
@@ -920,6 +946,7 @@ int main(void)
 #endif
     };
     DebugUart_Init(115200);
+    VisionUart_Init(115200u);
     if (!Motor_Configure(&wiring)) {
         DebugUart_Write("STOP MOTOR_CONFIG\r\n");
         for (;;) {
@@ -1002,6 +1029,7 @@ int main(void)
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
             report_avoidance(now);
 #endif
+            report_vision(now);
         }
         DebugUart_Poll();
     }

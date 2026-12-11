@@ -107,6 +107,7 @@ typedef struct {
 #define USART_SR_TXE                  (1u << 7)
 #define USART_CR1_RE                  (1u << 2)
 #define USART_CR1_TE                  (1u << 3)
+#define USART_CR1_RXNEIE              (1u << 5)
 #define USART_CR1_UE                  (1u << 13)
 
 #define FLASH_SR_BSY                  (1u << 0)
@@ -126,7 +127,7 @@ typedef struct {
 #define SysTick_CTRL_TICKINT_Msk      (1u << 1)
 #define SysTick_CTRL_CLKSOURCE_Msk    (1u << 2)
 
-enum { EXTI1_IRQn = 7, EXTI9_5_IRQn = 23, EXTI15_10_IRQn = 40 };
+enum { EXTI1_IRQn = 7, EXTI9_5_IRQn = 23, USART2_IRQn = 38, EXTI15_10_IRQn = 40 };
 extern const uint32_t SystemCoreClock;
 
 static inline void NVIC_EnableIRQ(unsigned irq)

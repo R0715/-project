@@ -54,6 +54,16 @@ void DebugUart_Write(const char *message)
     assert(strlen(uart_output) + strlen(message) < sizeof uart_output);
     strcat(uart_output, message);
 }
+void DebugUart_Number(int32_t number) { (void)number; }
+void VisionUart_Init(uint32_t baud_rate) { (void)baud_rate; }
+void VisionUart_GetSnapshot(VisionSnapshot *out) { memset(out, 0, sizeof *out); }
+bool VisionUart_IsFresh(const VisionSnapshot *snap, uint32_t now_ms, uint32_t timeout_ms)
+{
+    (void)snap;
+    (void)now_ms;
+    (void)timeout_ms;
+    return false;
+}
 
 static void set_gray(uint16_t black_a, uint16_t black_b)
 {

@@ -49,6 +49,15 @@ void DebugUart_Write(const char *message) { (void)message; }
 void DebugUart_Number(int32_t number) { (void)number; }
 void DebugUart_PutChar(char c) { (void)c; }
 bool DebugUart_ReadByte(uint8_t *byte) { (void)byte; return false; }
+void VisionUart_Init(uint32_t baud_rate) { (void)baud_rate; }
+void VisionUart_GetSnapshot(VisionSnapshot *out) { memset(out, 0, sizeof *out); }
+bool VisionUart_IsFresh(const VisionSnapshot *snap, uint32_t now_ms, uint32_t timeout_ms)
+{
+    (void)snap;
+    (void)now_ms;
+    (void)timeout_ms;
+    return false;
+}
 bool pa6_sonar_init(void) { return true; }
 bool pa6_sonar_poll(uint32_t now_ms, Pa6SonarReading *reading)
 {
