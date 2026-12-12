@@ -48,6 +48,9 @@ def detect_obstacle_box(
         x, y, bw, bh = cv2.boundingRect(cnt)
         if bw > int(roi_w * 0.42):
             continue
+        # 过滤地面扁平黄标（未贴近视野上沿且高宽比偏扁的小色块），保留立柱/3D 障碍物
+        if y > 4 and bh < int(bw * 0.85) and area < 450:
+            continue
         if area > best_area:
             best_area = area
             best_box = (x, y, bw, bh)
@@ -91,7 +94,7 @@ def build_line_mask(
     bg = cv2.blur(gray, (27, 27))
     rel_dark = cv2.subtract(bg, gray) >= 22
     abs_dark = gray <= max(black_thresh + 55, 135)
-    low_sat = sat <= 60
+    low_sat = sat <= 95
 
     mask = np.where(rel_dark & abs_dark & low_sat, 255, 0).astype(np.uint8)
 
@@ -110,7 +113,10 @@ def build_line_mask(
 
 
 def has_both_sides_white(
-    comp_mask: np.ndarray, roi_gray: np.ndarray, sample_pts: List[Tuple[int, int]]
+    roi_mask: np.ndarray,
+    roi_gray: np.ndarray,
+    sample_pts: List[Tuple[int, int]],
+    dist_map: Optional[np.ndarray] = None,
 ) -> Tuple[bool, float]:
     """校验黑带两侧均为白布（紧贴左右画面边时放行单侧亮白），过滤赛道边缘与大插图。"""
     rh, rw = roi_gray.shape
@@ -119,7 +125,6 @@ def has_both_sides_white(
 
     side_a_vals: List[int] = []
     side_b_vals: List[int] = []
-    offset = 10
 
     for i, (cx, cy) in enumerate(sample_pts):
         if i + 1 < len(sample_pts):
@@ -137,11 +142,15 @@ def has_both_sides_white(
         else:
             nx, ny = -ty / norm, tx / norm
 
+        offset = 14
+        if dist_map is not None and 0 <= cx < rw and 0 <= cy < rh:
+            offset = max(13, min(22, int(round(float(dist_map[cy, cx]) + 8.0))))
+
         ax, ay = int(round(cx + nx * offset)), int(round(cy + ny * offset))
         bx, by = int(round(cx - nx * offset)), int(round(cy - ny * offset))
-        if 0 <= ax < rw and 0 <= ay < rh and comp_mask[ay, ax] == 0:
+        if 0 <= ax < rw and 0 <= ay < rh and roi_mask[ay, ax] == 0:
             side_a_vals.append(int(roi_gray[ay, ax]))
-        if 0 <= bx < rw and 0 <= by < rh and comp_mask[by, bx] == 0:
+        if 0 <= bx < rw and 0 <= by < rh and roi_mask[by, bx] == 0:
             side_b_vals.append(int(roi_gray[by, bx]))
 
     if len(side_a_vals) >= 2 and len(side_b_vals) >= 2:
@@ -281,6 +290,48 @@ def detect_finish_line_hough(
     return best_seg
 
 
+def _scanline_multi_ratios(mask_2d: np.ndarray) -> Tuple[float, float]:
+    """统计连通域在行/列扫描线上出现多段分离前景（>=2 段 / >=3 段）的比例，用于识别汉字笔画。"""
+    if mask_2d.shape[0] == 0 or mask_2d.shape[1] == 0:
+        return 0.0, 0.0
+    padded = cv2.copyMakeBorder(mask_2d, 0, 0, 2, 2, cv2.BORDER_CONSTANT, value=0)
+    closed = cv2.morphologyEx(padded, cv2.MORPH_CLOSE, np.ones((1, 3), np.uint8))
+    runs = np.sum(closed[:, 1:] > closed[:, :-1], axis=1)
+    active = runs >= 1
+    total = int(np.count_nonzero(active))
+    if total == 0:
+        return 0.0, 0.0
+    multi2 = int(np.count_nonzero(runs[active] >= 2)) / float(total)
+    multi3 = int(np.count_nonzero(runs[active] >= 3)) / float(total)
+    return multi2, multi3
+
+
+def is_calligraphy_component(sub_comp: np.ndarray, pts: List[Tuple[int, int]]) -> bool:
+    """过滤地图上的大号汉字/复杂符号（如“陆”），避免多笔画交叉被误认为连续黑带。"""
+    if len(pts) < 2:
+        return False
+
+    path_len = 0.0
+    for i in range(len(pts) - 1):
+        path_len += math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
+    end_dist = max(1.0, math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1]))
+    tortuosity = path_len / end_dist
+    if tortuosity > 2.55:
+        return True
+
+    comp_u8 = sub_comp.astype(np.uint8)
+    h_m2, h_m3 = _scanline_multi_ratios(comp_u8)
+    v_m2, v_m3 = _scanline_multi_ratios(comp_u8.T)
+
+    if h_m3 >= 0.12 or v_m3 >= 0.12:
+        return True
+    if h_m2 >= 0.26 and v_m2 >= 0.26:
+        return True
+    if tortuosity > 1.95 and h_m2 >= 0.14 and v_m2 >= 0.14:
+        return True
+    return False
+
+
 def track_ribbon_line(
     line_mask: np.ndarray,
     gray: np.ndarray,
@@ -307,14 +358,14 @@ def track_ribbon_line(
     valid_comps = []
     for lbl in range(1, num_labels):
         area = int(stats[lbl, cv2.CC_STAT_AREA])
-        if area < 60:
+        if area < 90:
             continue
         x = int(stats[lbl, cv2.CC_STAT_LEFT])
         y = int(stats[lbl, cv2.CC_STAT_TOP])
         bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
         bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
         span = bw + bh
-        if span < 34:
+        if span < 46:
             continue
 
         sub_comp = (labels[y : y + bh, x : x + bw] == lbl)
@@ -327,10 +378,15 @@ def track_ribbon_line(
 
         full_comp = (labels == lbl).astype(np.uint8) * 255
         local_pts_full = extract_centerline_from_mask(full_comp, y_offset=0, prefer_upward=True)
-        if len(local_pts_full) < 2:
+        if len(local_pts_full) < 4:
+            continue
+        p0, p1 = local_pts_full[0], local_pts_full[-1]
+        if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < 24.0:
+            continue
+        if is_calligraphy_component(sub_comp, local_pts_full):
             continue
 
-        ok_white, min_white = has_both_sides_white(full_comp, roi_gray, local_pts_full)
+        ok_white, min_white = has_both_sides_white(roi_mask, roi_gray, local_pts_full, dist_map)
         if not ok_white:
             continue
 
@@ -389,8 +445,8 @@ class VisionTracker:
         obs_box_roi = detect_obstacle_box(
             hsv[y_obs_0:y_obs_1, :],
             hsv_low=(14, 110, 95),
-            hsv_high=(32, 255, 255),
-            min_area=190,
+            hsv_high=(22, 255, 255),
+            min_area=240,
         )
         obs_box_small = None
         if obs_box_roi is not None:
@@ -508,6 +564,7 @@ def main() -> None:
     parser.add_argument("--save-debug", type=str, default="", help="保存带标注调试帧的目录")
     parser.add_argument("--save-video", type=str, default="", help="保存完整带标注视频路径，如 car_complete_annotated_v3.mp4")
     parser.add_argument("--preview-port", type=int, default=0, help="开启标注画面 MJPEG 预览端口（如 8080）")
+    parser.add_argument("--print-stm32", action="store_true", help="将从串口收到的 STM32 回传日志同步打印到终端")
     args = parser.parse_args()
 
     if args.video:
@@ -541,7 +598,16 @@ def main() -> None:
 
     tracker = VisionTracker(black_thresh=args.black_thresh, curve_delta_px=args.curve_delta)
     sender = VisionUartSender(args.serial, args.baud)
+
+    def _on_stm32_line(line: str) -> None:
+        if streamer is not None:
+            streamer.push_stm32_line(line)
+        if args.print_stm32:
+            print(f"[STM32] {line}", flush=True)
+
+    sender.start_rx_listener(_on_stm32_line)
     idx = 0
+    fps_ema = 0.0
     try:
         while True:
             t0 = time.time()
@@ -552,11 +618,22 @@ def main() -> None:
             decision, vis = tracker.process(frame)
             frame_bytes = sender.send(decision)
             dt_ms = (time.time() - t0) * 1000.0
+            inst_fps = 1000.0 / dt_ms if dt_ms > 0.1 else 0.0
+            fps_ema = inst_fps if fps_ema == 0.0 else (0.85 * fps_ema + 0.15 * inst_fps)
 
             if writer is not None:
                 writer.write(vis)
             if streamer is not None:
                 streamer.update(vis)
+                streamer.update_vision_status({
+                    "fps": fps_ema,
+                    "dt_ms": dt_ms,
+                    "valid": int(decision.line_valid),
+                    "off": int(decision.line_offset),
+                    "obs": int(decision.obs_side),
+                    "curve": int(decision.curve_ahead),
+                    "fin": int(decision.finish_line),
+                })
 
             if idx % 10 == 0 or decision.finish_line or decision.obs_side != OBS_NONE:
                 print(

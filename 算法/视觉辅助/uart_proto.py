@@ -3,7 +3,8 @@
 
 from dataclasses import dataclass
 import struct
-from typing import Optional
+import threading
+from typing import Callable, Optional
 
 try:
     import serial
@@ -90,19 +91,56 @@ class VisionUartSender:
     def __init__(self, port: str = "", baudrate: int = 115200) -> None:
         self.seq = 0
         self.ser = None
+        self._write_lock = threading.Lock()
+        self._rx_stop = threading.Event()
+        self._rx_thread: Optional[threading.Thread] = None
         if port and port.lower() != "none":
             if serial is None:
                 raise RuntimeError("缺少 pyserial，无法打开串口")
-            self.ser = serial.Serial(port, baudrate=baudrate, timeout=0.02)
+            self.ser = serial.Serial(port, baudrate=baudrate, timeout=0.05)
 
     def send(self, decision: VisionDecision) -> bytes:
         frame = pack_vision_frame(decision, self.seq)
         self.seq = (self.seq + 1) & 0xFF
         if self.ser is not None:
-            self.ser.write(frame)
+            with self._write_lock:
+                self.ser.write(frame)
         return frame
 
+    def start_rx_listener(self, on_line: Callable[[str], None]) -> None:
+        if self.ser is None or self._rx_thread is not None:
+            return
+        self._rx_stop.clear()
+
+        def _reader() -> None:
+            buf = bytearray()
+            while not self._rx_stop.is_set() and self.ser is not None:
+                try:
+                    chunk = self.ser.read(256)
+                except Exception:
+                    if self._rx_stop.is_set():
+                        break
+                    continue
+                if not chunk:
+                    continue
+                buf.extend(chunk)
+                while b"\n" in buf:
+                    raw_line, _, rest = buf.partition(b"\n")
+                    buf = bytearray(rest)
+                    text = raw_line.decode("utf-8", errors="replace").strip("\r\n ")
+                    if text:
+                        on_line(text)
+
+        self._rx_thread = threading.Thread(target=_reader, daemon=True)
+        self._rx_thread.start()
+
     def close(self) -> None:
+        self._rx_stop.set()
         if self.ser is not None:
-            self.ser.close()
-            self.ser = None
+            try:
+                self.ser.close()
+            finally:
+                self.ser = None
+        if self._rx_thread is not None:
+            self._rx_thread.join(timeout=0.5)
+            self._rx_thread = None
