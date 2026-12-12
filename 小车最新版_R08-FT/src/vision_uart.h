@@ -51,4 +51,9 @@ void VisionUart_GetSnapshot(VisionSnapshot *out);
 /* 判断视觉数据是否在 timeout_ms（默认 250 ms）内有效。 */
 bool VisionUart_IsFresh(const VisionSnapshot *snap, uint32_t now_ms, uint32_t timeout_ms);
 
+/* USART2（PA2 TX）非阻塞文本回传接口，用于向 RDK X5 实时镜像调试日志。 */
+void VisionUart_PutChar(char c);
+void VisionUart_PollTx(void);
+bool VisionUart_TxBusy(void);
+
 #endif /* CAR_VISION_UART_H */

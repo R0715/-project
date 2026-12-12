@@ -6,6 +6,16 @@ enum { TX_RING_SIZE = 256u };
 static char tx_ring[TX_RING_SIZE];
 static uint16_t tx_head;
 static uint16_t tx_tail;
+static void (*mirror_put_char)(char c);
+static void (*mirror_poll_tx)(void);
+static bool (*mirror_tx_busy)(void);
+
+void DebugUart_SetMirror(void (*put_char)(char c), void (*poll_tx)(void), bool (*tx_busy)(void))
+{
+    mirror_put_char = put_char;
+    mirror_poll_tx = poll_tx;
+    mirror_tx_busy = tx_busy;
+}
 
 void DebugUart_Init(uint32_t baud_rate)
 {
@@ -25,11 +35,14 @@ void DebugUart_Poll(void)
         USART1->DR = (uint8_t)tx_ring[tx_tail];
         tx_tail = (uint16_t)((tx_tail + 1u) % TX_RING_SIZE);
     }
+    if (mirror_poll_tx != (void *)0) {
+        mirror_poll_tx();
+    }
 }
 
 void DebugUart_Flush(void)
 {
-    while (tx_tail != tx_head) {
+    while (tx_tail != tx_head || (mirror_tx_busy != (void *)0 && mirror_tx_busy())) {
         DebugUart_Poll();
     }
 }
@@ -40,6 +53,9 @@ void DebugUart_PutChar(char c)
     if (next != tx_tail) {
         tx_ring[tx_head] = c;
         tx_head = next;
+    }
+    if (mirror_put_char != (void *)0) {
+        mirror_put_char(c);
     }
     DebugUart_Poll();
 }

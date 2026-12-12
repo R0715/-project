@@ -323,11 +323,11 @@ def is_calligraphy_component(sub_comp: np.ndarray, pts: List[Tuple[int, int]]) -
     h_m2, h_m3 = _scanline_multi_ratios(comp_u8)
     v_m2, v_m3 = _scanline_multi_ratios(comp_u8.T)
 
-    if h_m3 >= 0.12 or v_m3 >= 0.12:
+    if (h_m3 >= 0.12 or v_m3 >= 0.12) and min(comp_u8.shape) >= 14:
         return True
-    if h_m2 >= 0.26 and v_m2 >= 0.26:
+    if tortuosity >= 1.58 and max(h_m2, v_m2) >= 0.42 and min(h_m2, v_m2) >= 0.12:
         return True
-    if tortuosity > 1.95 and h_m2 >= 0.14 and v_m2 >= 0.14:
+    if tortuosity > 1.85 and h_m2 >= 0.22 and v_m2 >= 0.22:
         return True
     return False
 
@@ -552,6 +552,30 @@ class VisionTracker:
         return decision, vis
 
 
+def _open_live_camera(device: int) -> Optional[cv2.VideoCapture]:
+    """尝试以 MJPG 640x480@60 打开实时摄像头；未接摄像头时返回 None。"""
+    if not os.path.exists(f"/dev/video{device}"):
+        return None
+    cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+    if not cap.isOpened():
+        cap.release()
+        return None
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    cap.set(cv2.CAP_PROP_FPS, 60)
+    return cap
+
+
+def _make_no_camera_frame(width: int = 640, height: int = 480) -> np.ndarray:
+    """生成无摄像头待机占位画面，标明仅接收 STM32 日志且不发送视觉引导帧。"""
+    canvas = np.full((height, width, 3), 18, dtype=np.uint8)
+    cv2.putText(canvas, "NO CAMERA - LOG ONLY MODE", (58, 195), cv2.FONT_HERSHEY_SIMPLEX, 1.05, (0, 200, 255), 2)
+    cv2.putText(canvas, "Vision UART TX paused -> STM32 VIS=TIMEOUT", (62, 245), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (200, 220, 240), 2)
+    cv2.putText(canvas, "Streaming STM32 logs on /telemetry", (105, 290), cv2.FONT_HERSHEY_SIMPLEX, 0.68, (140, 240, 160), 2)
+    return canvas
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="RDK X5 视觉辅助高速丝带追踪原型")
     parser.add_argument("--video", type=str, default="", help="离线测试视频路径；留空则使用摄像头")
@@ -567,34 +591,32 @@ def main() -> None:
     parser.add_argument("--print-stm32", action="store_true", help="将从串口收到的 STM32 回传日志同步打印到终端")
     args = parser.parse_args()
 
+    cap: Optional[cv2.VideoCapture] = None
     if args.video:
         cap = cv2.VideoCapture(args.video)
+        if not cap.isOpened():
+            raise RuntimeError("无法打开视频文件")
     else:
-        cap = cv2.VideoCapture(args.device, cv2.CAP_V4L2)
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-        cap.set(cv2.CAP_PROP_FPS, 60)
-
-    if not cap.isOpened():
-        raise RuntimeError("无法打开视频源或摄像头")
+        cap = _open_live_camera(args.device)
+        if cap is None:
+            print("[WARN] 未检测到摄像头，进入仅日志回传模式（停止发送视觉帧，等待热插拔恢复）", flush=True)
 
     if args.save_debug:
         os.makedirs(args.save_debug, exist_ok=True)
 
     writer = None
     if args.save_video:
-        in_fps = cap.get(cv2.CAP_PROP_FPS)
+        in_fps = cap.get(cv2.CAP_PROP_FPS) if cap is not None else 30.0
         out_fps = in_fps if in_fps and in_fps > 1.0 else 30.0
-        out_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 640
-        out_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 480
+        out_w = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) if cap is not None else 640) or 640
+        out_h = (int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) if cap is not None else 480) or 480
         writer = cv2.VideoWriter(args.save_video, cv2.VideoWriter_fourcc(*"mp4v"), out_fps, (out_w, out_h))
 
     streamer = None
     if args.preview_port > 0:
         streamer = MjpegStreamServer(port=args.preview_port)
         streamer.start()
-        print(f"[OK] 标注画面预览已开启: http://<开发板IP>:{args.preview_port}/")
+        print(f"[OK] 标注画面预览已开启: http://<开发板IP>:{args.preview_port}/", flush=True)
 
     tracker = VisionTracker(black_thresh=args.black_thresh, curve_delta_px=args.curve_delta)
     sender = VisionUartSender(args.serial, args.baud)
@@ -606,14 +628,53 @@ def main() -> None:
             print(f"[STM32] {line}", flush=True)
 
     sender.start_rx_listener(_on_stm32_line)
+    no_cam_frame = _make_no_camera_frame()
+    last_reopen_ms = 0.0
+    last_nocam_log = 0.0
     idx = 0
     fps_ema = 0.0
     try:
         while True:
+            if cap is None:
+                if streamer is not None:
+                    streamer.update(no_cam_frame)
+                    streamer.update_vision_status({
+                        "fps": 0.0,
+                        "dt_ms": 0.0,
+                        "valid": 0,
+                        "off": OFFSET_INVALID,
+                        "obs": OBS_NONE,
+                        "curve": 0,
+                        "fin": 0,
+                    })
+                now_s = time.time()
+                if now_s - last_nocam_log >= 5.0:
+                    last_nocam_log = now_s
+                    print("[NO-CAM] 仅接收 STM32 日志模式（未发视觉引导帧）", flush=True)
+                if now_s - last_reopen_ms >= 1.5:
+                    last_reopen_ms = now_s
+                    cap = _open_live_camera(args.device)
+                    if cap is not None:
+                        print("[OK] 检测到摄像头已重连，恢复视觉追踪与串口发送", flush=True)
+                        fps_ema = 0.0
+                        continue
+                time.sleep(0.2)
+                continue
+
             t0 = time.time()
             ok, frame = cap.read()
             if not ok or frame is None:
-                break
+                if args.video:
+                    break
+                cap.release()
+                cap = None
+                fps_ema = 0.0
+                tracker.prev_anchor_x = None
+                tracker.miss_count = 0
+                tracker.fin_hold = 0
+                last_reopen_ms = time.time()
+                print("[WARN] 摄像头已断开，切换为仅日志回传模式（停止发送视觉帧）", flush=True)
+                continue
 
             decision, vis = tracker.process(frame)
             frame_bytes = sender.send(decision)
@@ -656,7 +717,8 @@ def main() -> None:
         if streamer is not None:
             streamer.stop()
         sender.close()
-        cap.release()
+        if cap is not None:
+            cap.release()
 
 
 if __name__ == "__main__":

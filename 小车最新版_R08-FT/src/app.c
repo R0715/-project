@@ -33,6 +33,7 @@ void App_Init(void)
     };
     DebugUart_Init(115200);
     VisionUart_Init(115200u);
+    DebugUart_SetMirror(VisionUart_PutChar, VisionUart_PollTx, VisionUart_TxBusy);
     if (!Motor_Configure(&wiring)) {
         init_failed("STOP MOTOR_CONFIG\r\n");
     }

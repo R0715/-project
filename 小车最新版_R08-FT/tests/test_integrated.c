@@ -50,7 +50,16 @@ void DebugUart_Write(const char *message) { (void)message; }
 void DebugUart_Number(int32_t number) { (void)number; }
 void DebugUart_PutChar(char c) { (void)c; }
 bool DebugUart_ReadByte(uint8_t *byte) { (void)byte; return false; }
+void DebugUart_SetMirror(void (*put_char)(char c), void (*poll_tx)(void), bool (*tx_busy)(void))
+{
+    (void)put_char;
+    (void)poll_tx;
+    (void)tx_busy;
+}
 void VisionUart_Init(uint32_t baud_rate) { (void)baud_rate; }
+void VisionUart_PutChar(char c) { (void)c; }
+void VisionUart_PollTx(void) {}
+bool VisionUart_TxBusy(void) { return false; }
 static void advance(uint32_t duration_ms);
 static VisionSnapshot camera;
 void VisionUart_GetSnapshot(VisionSnapshot *out) { *out = camera; }

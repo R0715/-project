@@ -18,6 +18,9 @@ void DebugUart_PutChar(char c);
 void DebugUart_Write(const char *text);
 void DebugUart_Number(int32_t value);
 
+/* 配置日志镜像口（如同时向 USART2 发送到 RDK X5），传 NULL 关闭。 */
+void DebugUart_SetMirror(void (*put_char)(char c), void (*poll_tx)(void), bool (*tx_busy)(void));
+
 /* 非阻塞读取串口收到的单字节调试指令（如 '0' 急停）；无数据时返回 false。 */
 bool DebugUart_ReadByte(uint8_t *out_byte);
 

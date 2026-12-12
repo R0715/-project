@@ -34,6 +34,7 @@ static uint32_t fake_tick_ms;
 #define USART_SR_NE (1u << 2)
 #define USART_SR_ORE (1u << 3)
 #define USART_SR_RXNE (1u << 5)
+#define USART_SR_TXE (1u << 7)
 #define USART_CR1_RE (1u << 2)
 #define USART_CR1_TE (1u << 3)
 #define USART_CR1_RXNEIE (1u << 5)
@@ -123,6 +124,20 @@ int main(void)
     assert(snap.rx_frames == 2u);
     assert(snap.last_rx_ms == 500u);
     assert(VisionUart_IsFresh(&snap, 600u, VISION_UART_DEFAULT_TIMEOUT_MS));
+
+    /* 测试 USART2 非阻塞镜像发送 */
+    assert(!VisionUart_TxBusy());
+    fake_usart2.SR = 0u;
+    VisionUart_PutChar('O');
+    VisionUart_PutChar('K');
+    assert(VisionUart_TxBusy());
+    fake_usart2.SR = USART_SR_TXE;
+    VisionUart_PollTx();
+    assert(fake_usart2.DR == (uint32_t)'O');
+    assert(VisionUart_TxBusy());
+    VisionUart_PollTx();
+    assert(fake_usart2.DR == (uint32_t)'K');
+    assert(!VisionUart_TxBusy());
 
     return 0;
 }

@@ -149,7 +149,10 @@ class MjpegStreamServer:
                 for tok in line.split():
                     if tok.startswith("G="):
                         self._stm32["gray"] = tok[2:]
-            elif line in ("TRACK", "PROBE", "WAIT_LINE", "TURN_LEFT", "TURN_RIGHT") or line.startswith("STOP "):
+            elif (
+                line in ("TRACK", "PROBE", "WAIT_LINE", "TURN_LEFT", "TURN_RIGHT", "VISION_GUIDE", "VISION_HOLD", "VISION_RESCUE")
+                or line.startswith("STOP ")
+            ):
                 self._stm32["state"] = line
             elif line.startswith("AVOID="):
                 parts = line.split()
