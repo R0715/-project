@@ -28,6 +28,7 @@ typedef struct {
     bool previous_sample_tracked;
     float last_error_mm;
     uint32_t last_seen_ms;
+    uint32_t last_single_ms;  /* Last unambiguous observation. */
 } LineFollowState;
 
 typedef struct {
@@ -41,11 +42,15 @@ typedef struct {
 /* Set the two sensor flags after checking the assembled sensor. */
 LineFollowConfig line_follow_default_config(bool black_level_is_high, bool ch1_is_left);
 
-/* Packs CH1 through CH8 into bits 0 through 7. R03 and R08 share this pin map. */
-uint8_t line_follow_pack_r03(uint16_t gpioa_idr, uint16_t gpiob_idr);
-
-/* Packs CH1 through CH8 for R08-FT (CH5 moved from PB5 to PA7). */
+/* CH1..CH8 occupy bits 0..7, left to right on R08-FT. */
 uint8_t line_follow_pack_r08_ft(uint16_t gpioa_idr, uint16_t gpiob_idr);
+
+/* A gap between black runs indicates a possible printed mark. */
+static inline bool line_mask_split(uint8_t mask)
+{
+    unsigned starts = (unsigned)mask & ~((unsigned)mask << 1);
+    return (starts & (starts - 1u)) != 0u;
+}
 
 /* Initialize on startup and reset whenever another mode takes over the motors. */
 void line_follow_reset(LineFollowState *state);

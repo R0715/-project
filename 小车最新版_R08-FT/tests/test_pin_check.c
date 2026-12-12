@@ -43,6 +43,7 @@ static void __set_PRIMASK(uint32_t mask) { irq_mask = mask; }
 const uint32_t SystemCoreClock = 8000000u;
 
 #define main firmware_main
+#include "../src/gray.c"
 #include "pin_check_fixture.c"
 #undef main
 
@@ -182,7 +183,10 @@ static void reset_state(void)
 
     Motor_Init();
     Motor_Disarm();
-    gray_inputs_init();
+    Gray_Init();
+    /* Only the eight gray inputs should have been configured at this point. */
+    assert(GPIOA->CRL == 0x00440000u && GPIOA->CRH == 0x40040000u);
+    assert(GPIOB->CRL == 0x00000040u && GPIOB->CRH == 0x00004404u);
     j8_uart2_init(UART_BAUD);
     SysTick_Init();
 }

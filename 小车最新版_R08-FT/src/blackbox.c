@@ -124,9 +124,9 @@ void Blackbox_Dump(void)
     };
     _Static_assert(sizeof state_names / sizeof state_names[0] == AVOIDANCE_STALL + 1, "bb state_names mismatch");
     static const char *const phase_names[] = {
-        "FLW", "CHK", "SCN", "T_OUT", "SHFT", "ALGN", "PASS", "T_IN", "REJN", "STOP"
+        "FLW", "CHK", "SCN", "T_OUT", "SHFT", "ALGN", "PASS", "T_IN", "REJN", "STOP", "VRFY"
     };
-    _Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_STOPPED + 1, "bb phase_names mismatch");
+    _Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_VERIFY + 1, "bb phase_names mismatch");
     static const char *const fault_names[] = { "-", "SONAR", "NOSP", "TO", "LINETO" };
 
     const BlackboxRecord *recs = (const BlackboxRecord *)BLACKBOX_FLASH_ADDR;

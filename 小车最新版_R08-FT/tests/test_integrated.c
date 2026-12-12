@@ -94,19 +94,12 @@ static void set_gray(uint16_t black_a, uint16_t black_b)
     GPIOB->IDR = (uint16_t)~black_b;
 }
 
-#if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
 #define CH4_B (1u << 1)
 #define CH5_A (1u << 4)
-#define CH5_B 0u
-#else
-#define CH4_B (1u << 9)
-#define CH5_A 0u
-#define CH5_B (1u << 5)
-#endif
 
 static void center_line(void)
 {
-    set_gray(CH5_A, CH4_B | CH5_B); /* CH4 and CH5. */
+    set_gray(CH5_A, CH4_B); /* CH4 and CH5. */
 }
 
 static void all_black_line(void)
@@ -176,7 +169,7 @@ static void next_reading(Pa6SonarSensor sensor)
 static void test_track_and_corner(void)
 {
     start_tracking();
-    set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | CH4_B | CH5_B);
+    set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | CH4_B);
     advance(SAMPLE_MS); /* CH1 to CH5: a wide left corner on the verified build. */
     assert(corner.direction == CORNER_LEFT && pwm_left == 0 && pwm_right == 280);
     center_line();
@@ -307,7 +300,7 @@ static void test_camera_recovery(void)
 
     /* Sharp left corner probe + false fin=1 keeps turning into the corner rather than freezing (0,0). */
     start_tracking();
-    set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | CH4_B | CH5_B);
+    set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | CH4_B);
     advance(SAMPLE_MS);
     assert(corner.direction == CORNER_LEFT && pwm_left == 0 && pwm_right == 280);
     set_gray(0, 0);
@@ -368,6 +361,6 @@ int main(void)
     test_bypass_rejoins_tracking();
     test_avoidance_stall_protection();
     test_finish_line_with_avoidance_guard();
-    puts("PA6 200 Hz integrated tracking, clearance, sonar fault, stall and lane rejoin passed");
+    puts("R08-FT 200 Hz integrated tracking, clearance, sonar fault, stall and lane rejoin passed");
     return 0;
 }

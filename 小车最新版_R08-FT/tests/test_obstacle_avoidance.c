@@ -151,7 +151,9 @@ static void test_curve_bias_selection(void)
     assert(avoidance.side == 1);
 }
 
-static void test_left_curve_forced_right_bypass(void)
+static LineFollowResult make_line_result(uint8_t mask);
+
+static void test_left_curve_forced_right_bypass(unsigned tape_mm)
 {
     /*
      * 2D kinematic simulation:
@@ -185,12 +187,26 @@ static void test_left_curve_forced_right_bypass(void)
             scan(&avoidance, now, left_sonar, 800u, 800u);
         }
 
-        const double nose_x = x + 80.0 * sin(theta);
-        const double nose_y = y + 80.0 * cos(theta);
-        const double dist_center = hypot(nose_x - (-420.0), nose_y - 0.0);
-        const bool on_track = (fabs(dist_center - 420.0) <= 22.0) &&
-                              (nose_y > 120.0 || nose_x < -40.0);
-        const LineFollowResult line_in = on_track ? centered : white;
+        LineFollowResult line_in;
+        if (tape_mm == 0u) {
+            /* Keep the original point-sensor regression as a separate case. */
+            const double nose_x = x + 80.0 * sin(theta);
+            const double nose_y = y + 80.0 * cos(theta);
+            const double dist_center = hypot(nose_x - (-420.0), nose_y - 0.0);
+            const bool on_track = (fabs(dist_center - 420.0) <= 22.0) &&
+                                  (nose_y > 120.0 || nose_x < -40.0);
+            line_in = on_track ? centered : white;
+        } else {
+            uint8_t mask = 0;
+            for (unsigned ch = 0; ch < 8; ++ch) {
+                const double offset = 12.0 * ch - 42.0;
+                const double sx = x + 71.0 * sin(theta) + offset * cos(theta);
+                const double sy = y + 71.0 * cos(theta) - offset * sin(theta);
+                if ((sy > 120.0 || sx < -40.0) && fabs(hypot(sx + 420.0, sy) - 420.0) <= tape_mm / 2.0)
+                    mask |= (uint8_t)(1u << ch);
+            }
+            line_in = make_line_result(mask);
+        }
 
         const AvoidanceCommand cmd = obstacle_avoidance_step(
             &avoidance, now, (int32_t)lround(left_mm), (int32_t)lround(right_mm), &line_in);
@@ -284,17 +300,23 @@ static void test_detour_and_timeout(int side, bool recover)
         return;
     }
 
-    /* Fast handoff requires 3 consecutive strictly centered frames within forward yaw window. */
+    /* Centering alone is provisional. Only the next 30 mm can prove a stripe. */
     l_mm = r_mm = (l_mm + r_mm) / 2;
-    now += 5u;
-    assert(obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &centered).action == AVOID_DRIVE);
-    assert(avoidance.centered_frames == 1u);
-    now += 5u;
-    assert(obstacle_avoidance_step(&avoidance, now, l_mm + 2, r_mm + 2, &centered).action == AVOID_DRIVE);
-    assert(avoidance.centered_frames == 2u);
-    now += 5u;
-    assert(obstacle_avoidance_step(&avoidance, now, l_mm + 4, r_mm + 4, &centered)
-           .action == AVOID_RESUME_TRACK);
+    for (int i = 0; i <= 34; ++i) {
+        now += 5u;
+        scan(&avoidance, now, 4500u, 4500u, 4500u);
+        const AvoidanceCommand cmd = obstacle_avoidance_step(
+            &avoidance, now, l_mm + i, r_mm + i, &centered);
+        if (i < 4) {
+            assert(cmd.action == AVOID_DRIVE && avoidance.centered_frames == i + 1);
+        } else if (i < 34) {
+            assert(avoidance.phase == AVOID_VERIFY);
+            assert(cmd.action == (i == 4 ? AVOID_BRAKE : AVOID_DRIVE));
+            assert(cmd.left_pwm <= 180 && cmd.right_pwm <= 180);
+        } else {
+            assert(cmd.action == AVOID_RESUME_TRACK);
+        }
+    }
     assert(avoidance.phase == AVOID_FOLLOW);
 }
 
@@ -403,20 +425,17 @@ static void test_post_bypass_ignores_same_obstacle_then_rearms(void)
     assert(avoidance.phase == AVOID_REJOIN);
 
     const int32_t base = (l_mm + r_mm) / 2;
-    for (unsigned f = 0u; f < 3u; ++f) {
+    for (int f = 0; f <= 34; ++f) {
         now += 5u;
+        scan(&avoidance, now, 4500u, 4500u, 4500u);
         const AvoidanceCommand c =
-            obstacle_avoidance_step(&avoidance, now, base + (int32_t)(f * 2u), base + (int32_t)(f * 2u), &centered);
-        if (f < 2u) {
-            assert(c.action == AVOID_DRIVE);
-        } else {
-            assert(c.action == AVOID_RESUME_TRACK);
-        }
+            obstacle_avoidance_step(&avoidance, now, base + f, base + f, &centered);
+        if (f < 34) assert(c.action != AVOID_RESUME_TRACK);
+        else assert(c.action == AVOID_RESUME_TRACK);
     }
     assert(avoidance.phase == AVOID_FOLLOW && avoidance.post_bypass);
-
-    const int32_t rejoin_l = base + 4;
-    const int32_t rejoin_r = base + 4;
+    const int32_t rejoin_l = base + 34;
+    const int32_t rejoin_r = base + 34;
 
     /* First 250 mm after rejoin: soft-handoff speed limit (220), old obstacle side (RIGHT=190) ignored. */
     now += 40u;
@@ -529,10 +548,10 @@ static LineFollowResult make_line_result(uint8_t mask)
     return r;
 }
 
-static void test_steep_reentry_aligns_before_resuming_and_rejects_dark_floor(void)
+static void test_steep_reentry_aligns_before_resuming_and_rejects_dark_floor(double tape_width_mm)
 {
     /* 1. Steep +70 deg re-entry after a LEFT bypass (side == -1) with 8-channel sensor bar
-     * (CH1..CH8 at s=-42..+42 mm, 80 mm ahead of axle, over 22 mm tape along x = 0). */
+     * (CH1..CH8 at s=-42..+42 mm, 71 mm ahead of axle, over 20 or 22 mm tape along x = 0). */
     ObstacleAvoidance avoidance = {0};
     avoidance.phase = AVOID_REJOIN;
     avoidance.side = -1;
@@ -562,7 +581,7 @@ static void test_steep_reentry_aligns_before_resuming_and_rejects_dark_floor(voi
         for (int ch = 0; ch < 8; ++ch) {
             const double offset = -42.0 + 12.0 * (double)ch;
             const double sx = x + sensor_ahead_mm * sin(theta) + offset * cos(theta);
-            if (fabs(sx) <= 11.0) {
+            if (fabs(sx) <= tape_width_mm / 2.0) {
                 mask |= (uint8_t)(1u << ch);
             }
         }
@@ -794,7 +813,7 @@ static void test_grazing_contact_requires_align_not_fast_handoff(void)
     assert(avoidance.phase == AVOID_ALIGN);
 
     /* 2. Frame 1 touches edge (0x01), Frame 2 hits center (0x18): 1 centered frame is NOT enough
-     * for fast handoff; must either require 3 centered frames or enter AVOID_ALIGN after 2 contact frames. */
+     * for fast handoff; a single centered frame cannot trigger verification. */
     obstacle_avoidance_reset(&avoidance);
     scan(&avoidance, 10u, 800u, 800u, 800u);
     avoidance.phase = AVOID_REJOIN;
@@ -841,7 +860,7 @@ static void test_scan_checks_fresh_centered_side_ranges(void)
 
 static void test_alignment_brakes_when_line_slips_out_of_view(void)
 {
-    const LineFollowResult contact = { .status = LINE_FOLLOW_AMBIGUOUS, .black_mask = 0x3au };
+    const LineFollowResult contact = make_line_result(0x80u);
     ObstacleAvoidance avoidance = { .phase = AVOID_REJOIN, .side = -1 };
     scan(&avoidance, 5u, 800u, 800u, 800u);
     assert(obstacle_avoidance_step(&avoidance, 5u, 0, 0, &contact).action == AVOID_DRIVE);
@@ -849,7 +868,7 @@ static void test_alignment_brakes_when_line_slips_out_of_view(void)
     assert(avoidance.phase == AVOID_ALIGN);
     assert(obstacle_avoidance_step(&avoidance, 15u, 11, 11, &white).action == AVOID_DRIVE);
     assert(obstacle_avoidance_step(&avoidance, 20u, 12, 12, &white).action == AVOID_BRAKE);
-    assert(avoidance.phase == AVOID_ALIGN && avoidance.align_stage == 1u);
+    assert(avoidance.phase == AVOID_REJOIN && avoidance.check.blanked);
 }
 
 static void test_intermittent_very_close_echo_delays_resume(void)
@@ -935,11 +954,15 @@ int main(void)
     test_confirmation_and_faults();
     test_no_space_and_rollover();
     test_curve_bias_selection();
-    test_left_curve_forced_right_bypass();
+    test_left_curve_forced_right_bypass(0u);
+    test_left_curve_forced_right_bypass(21u);
+    test_left_curve_forced_right_bypass(22u);
     test_in_place_scan_and_return_to_origin();
     test_post_bypass_ignores_same_obstacle_then_rearms();
     test_close_left_and_right_obstacles_never_freeze();
-    test_steep_reentry_aligns_before_resuming_and_rejects_dark_floor();
+    test_steep_reentry_aligns_before_resuming_and_rejects_dark_floor(20.0);
+    test_steep_reentry_aligns_before_resuming_and_rejects_dark_floor(21.0);
+    test_steep_reentry_aligns_before_resuming_and_rejects_dark_floor(22.0);
     test_detour_and_timeout(-1, true);
     test_detour_and_timeout(1, true);
     test_detour_and_timeout(1, false);

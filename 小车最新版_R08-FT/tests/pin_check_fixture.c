@@ -1,5 +1,5 @@
 #include "debug_uart.h"
-#include "line_follow.h"
+#include "gray.h"
 #include "motor_stm32.h"
 #include "pa6_sonar.h"
 #include "stm32f1xx.h"
@@ -78,20 +78,6 @@ static uint8_t popcount8(uint8_t mask)
     return count;
 }
 
-static void gray_inputs_init(void)
-{
-    /* Motor_Init already enabled IOPA/IOPB/AFIO and freed PA15/PB3/PB4 from JTAG. */
-    volatile uint32_t *const registers[] = {
-        &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRH, &GPIOB->CRL,
-        &GPIOA->CRL, &GPIOA->CRL, &GPIOA->CRH, &GPIOA->CRH
-    };
-    const unsigned pins[] = {10, 11, 8, 1, 4, 5, 12, 15};
-    for (unsigned i = 0u; i < sizeof pins / sizeof pins[0]; ++i) {
-        const unsigned shift = 4u * (pins[i] % 8u);
-        *registers[i] = (*registers[i] & ~(0xFu << shift)) | (0x4u << shift);
-    }
-}
-
 static void j8_uart2_init(uint32_t baud_rate)
 {
     RCC->APB2ENR |= RCC_APB2ENR_IOPAEN;
@@ -155,7 +141,7 @@ static void print_menu(void)
 {
     DebugUart_Write("\r\n=== R08-FT FULL PIN CHECK ===\r\n");
     DebugUart_Write("SONAR(5V FT): L=PB12/PB9(H6-17) F=PB14/PB15(H6-4) R=PB0/PB13(H6-2)\r\n");
-    DebugUart_Write("ENC  (3.3V) : E1=PA6/PA7(H7-10/9) E2=PB6/PB7(H6-14/15)\r\n");
+    DebugUart_Write("ENC         : E1(R)=PA6/PA7(H7-10/9) E2(L)=PB6/PB7(H6-14/15)\r\n");
     DebugUart_Write("MOTOR(J5-B) : J5-1=PA8(BIN2) J5-2=PA0(BIN1) J5-3=PA1(AIN2) J5-4=PA11(AIN1)\r\n");
     DebugUart_Write("GRAY (3.3V) : PB10 PB11 PB8 PB1(H7-7) PA4(H7-12) PA5 PA12 PA15\r\n");
     DebugUart_Write("RDK  (J8)   : PA2(TX) PA3(RX) 115200\r\n");
@@ -469,7 +455,7 @@ static void handle_command(uint8_t cmd)
 
 static void sample_sensors(uint32_t now)
 {
-    const uint8_t raw = line_follow_pack_r08_ft((uint16_t)GPIOA->IDR, (uint16_t)GPIOB->IDR);
+    const uint8_t raw = Gray_Read();
     const uint8_t black = (uint8_t)~raw;
     gray_last_black = black;
     gray_seen_black |= black;
@@ -565,8 +551,8 @@ int main(void)
         .swap_encoder_ab = true,
         .left_drive_sign = -1,
         .right_drive_sign = 1,
-        .left_encoder_sign = 1,
-        .right_encoder_sign = 1,
+        .left_encoder_sign = PA6_ENCODER_LEFT_SIGN,
+        .right_encoder_sign = PA6_ENCODER_RIGHT_SIGN,
     };
     DebugUart_Init(UART_BAUD);
     if (!Motor_Configure(&wiring)) {
@@ -577,7 +563,7 @@ int main(void)
     }
     Motor_Init();
     Motor_Disarm();
-    gray_inputs_init();
+    Gray_Init();
     j8_uart2_init(UART_BAUD);
     if (!SysTick_Init()) {
         DebugUart_Write("STOP SYSTICK\r\n");

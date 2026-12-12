@@ -8,7 +8,7 @@ enum { AVOIDANCE_RANGE_MAX_AGE_MS = 260 };
 
 typedef enum {
     AVOID_FOLLOW, AVOID_CHECK, AVOID_SCAN, AVOID_TURN_OUT, AVOID_SHIFT_OUT, AVOID_ALIGN,
-    AVOID_PASS, AVOID_TURN_IN, AVOID_REJOIN, AVOID_STOPPED
+    AVOID_PASS, AVOID_TURN_IN, AVOID_REJOIN, AVOID_STOPPED, AVOID_VERIFY
 } AvoidancePhase;
 
 typedef enum {
@@ -42,7 +42,21 @@ typedef struct {
     bool blocked;
 } AvoidanceRange;
 
+/* Preserve the original avoidance leg and its deadline across tentative locks. */
 typedef struct {
+    AvoidancePhase search;
+    uint32_t search_ms;
+    int32_t search_left, search_right;
+    uint32_t noise_ms, center_ms, gap_ms;
+    int32_t start_left, start_right;
+    int32_t band_left, band_right;
+    uint16_t missed_twice, gap_twice, travel_twice;
+    float previous_mm;
+    bool blanked, gap, band, broad;
+} RejoinCheck;
+
+typedef struct {
+    RejoinCheck check;
     AvoidanceRange ranges[3]; /* Left, front, right. */
     AvoidancePhase phase;
     AvoidanceFault fault;
@@ -83,7 +97,6 @@ typedef struct {
     bool stepped;
     bool missing;
     bool left_line;
-    bool align_entry_ambiguous;
     bool has_follow_pose;
     bool post_bypass;
     bool post_bypass_side_clear;
