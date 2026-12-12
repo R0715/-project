@@ -144,7 +144,7 @@ class MjpegStreamServer:
         t_str = time.strftime("%H:%M:%S", time.localtime(now)) + f".{int((now % 1) * 10)}"
         with self._telem_lock:
             self._logs.append({"ts": now, "t": t_str, "line": line})
-            if line.startswith("WAIT CENTERED LINE "):
+            if line.startswith("WAIT CENTERED LINE ") or line.startswith("WAIT ALL_BLACK "):
                 self._stm32["state"] = "WAIT"
                 for tok in line.split():
                     if tok.startswith("G="):

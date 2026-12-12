@@ -75,7 +75,7 @@ void Telemetry_ReportStatus(ControlStatus status)
                 channels[ch] = '1';
             }
         }
-        DebugUart_Write("WAIT CENTERED LINE G=");
+        DebugUart_Write("WAIT ALL_BLACK G=");
         DebugUart_Write(channels);
         DebugUart_Write(" ST=");
         DebugUart_Write(lf_names[status.line_status]);
@@ -99,6 +99,7 @@ void Telemetry_ReportStatus(ControlStatus status)
             DebugUart_Write("TRACK\r\n");
         }
         break;
+    case FINISHED: DebugUart_Write("STOP FINISH\r\n"); break;
     case LINE_LOST: DebugUart_Write("STOP LINE_LOST\r\n"); break;
     case LINE_AMBIGUOUS: DebugUart_Write("STOP LINE_AMBIGUOUS\r\n"); break;
     case MOTOR_ERROR: DebugUart_Write("STOP MOTOR_INIT\r\n"); break;

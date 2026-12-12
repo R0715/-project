@@ -96,6 +96,11 @@ static void set_centered_line(void)
     set_gray(CH5_A, CH4_B | CH5_B); /* CH4 and CH5 */
 }
 
+static void set_all_black(void)
+{
+    set_gray(0xFFFFu, 0xFFFFu);
+}
+
 static void set_ch1_corner(void)
 {
     set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | CH4_B | CH5_B);
@@ -119,7 +124,10 @@ static void advance(uint32_t duration_ms, bool poll_main)
 static void reset_firmware(void)
 {
     run_state = WAITING;
-    last_control_ms = centered_since_ms = last_encoder_ms = simulated_ms = 0;
+    last_control_ms = last_encoder_ms = simulated_ms = 0;
+    all_black_pending = false;
+    all_black_since_ms = drive_started_ms = normal_track_ms = 0;
+    left_start_bar = false;
     count_left = count_right = 0;
     pwm_left = pwm_right = 0;
     uart_output[0] = '\0';
@@ -136,9 +144,13 @@ static void assert_braking(RunState reason)
 static void start_tracking(void)
 {
     reset_firmware();
-    set_centered_line();
-    advance(SENSOR_STARTUP_MS + CENTERED_START_MS, true);
+    set_all_black();
+    advance(START_ALL_BLACK_MS + SAMPLE_MS, true);
     assert(motor_armed && run_state == DRIVING && pwm_left == 280 && pwm_right == 280);
+    assert(!left_start_bar);
+    set_centered_line();
+    advance(SAMPLE_MS, true);
+    assert(left_start_bar && pwm_left == 280 && pwm_right == 280);
 }
 
 static void assert_corner(CornerDirection direction)
@@ -154,7 +166,7 @@ static void test_wide_corner(void)
     const CornerDirection ch8_direction = CH1_IS_LEFT ? CORNER_RIGHT : CORNER_LEFT;
     reset_firmware();
     set_ch1_corner();
-    advance(SENSOR_STARTUP_MS + CENTERED_START_MS, true);
+    advance(START_ALL_BLACK_MS + SAMPLE_MS, true);
     assert(!motor_armed && run_state == WAITING);
 
     start_tracking();
@@ -362,25 +374,47 @@ static void test_braked_wait(void)
     assert_braking(LINE_LOST);
 }
 
+static void test_finish_line_all_black(void)
+{
+    start_tracking();
+    /* Before FINISH_ARM_AFTER_MS (5 s), 0xFF must not stop the car as finish. */
+    set_all_black();
+    advance(SAMPLE_MS, true);
+    assert(run_state == DRIVING);
+    set_centered_line();
+    advance(FINISH_ARM_AFTER_MS, true);
+    assert(run_state == DRIVING && normal_track_ms >= FINISH_TRACK_HISTORY_MS);
+
+    /* Once armed during normal tracking, 8-ch all-black stops immediately. */
+    set_all_black();
+    advance(SAMPLE_MS, true);
+    assert_braking(FINISHED);
+    uart_output[0] = '\0';
+    Telemetry_ReportStatus(Control_Status());
+    assert(strcmp(uart_output, "STOP FINISH\r\nSTOP GRAY CH1-8=11111111\r\n") == 0);
+}
+
 int main(void)
 {
     reset_firmware();
-    set_centered_line();
-    advance(SENSOR_STARTUP_MS - SAMPLE_MS, true);
+    set_centered_line(); /* Non-all-black must never arm the start trigger. */
+    advance(START_ALL_BLACK_MS + 1000, true);
     assert(!motor_armed && run_state == WAITING);
-    set_gray(0, 0); /* White after the startup delay must not arm the bridge. */
-    advance(1000, true);
+    set_all_black();
+    advance(START_ALL_BLACK_MS - SAMPLE_MS, true);
     assert(!motor_armed && run_state == WAITING);
-    set_centered_line();
-    advance(100, true);
-    set_gray(1u << 15, 0); /* An edge reading resets the centering interval. */
+    set_gray(1u << 15, 0); /* Breaking all-black resets the 5 s countdown. */
     advance(SAMPLE_MS, true);
-    set_centered_line();
-    advance(CENTERED_START_MS, true);
+    set_all_black();
+    advance(START_ALL_BLACK_MS, true);
     assert(!motor_armed && run_state == WAITING);
     advance(SAMPLE_MS, true);
     assert(motor_armed && run_state == DRIVING && pwm_left == 280 && pwm_right == 280);
+    assert(!left_start_bar);
 
+    set_centered_line();
+    advance(SAMPLE_MS, true);
+    assert(left_start_bar && run_state == DRIVING);
     advance(15000, true);
     assert(run_state == DRIVING); /* Continuous tracking has no run-time cutoff. */
     set_gray((1u << 5) | CH5_A, CH5_B); /* CH5 and CH6 */
@@ -397,9 +431,7 @@ int main(void)
     advance(1000, true);
     assert_braking(LINE_LOST);
 
-    reset_firmware();
-    set_centered_line();
-    advance(SENSOR_STARTUP_MS + CENTERED_START_MS, true);
+    start_tracking();
     /* Transient ambiguous noise (e.g. CH1 glitch + CH5/CH6 line) must not stop the car. */
     set_gray((1u << 5) | CH5_A, (1u << 10) | CH5_B);
     advance(AMBIGUOUS_CONFIRM_MS, true);
@@ -415,6 +447,7 @@ int main(void)
     advance(SAMPLE_MS, true);
     assert_braking(LINE_AMBIGUOUS);
 
+    test_finish_line_all_black();
     test_wide_corner();
     test_edge_corner();
     test_corner_timeout();

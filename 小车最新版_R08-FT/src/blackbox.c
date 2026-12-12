@@ -120,8 +120,9 @@ static void blackbox_print_range(uint16_t mm)
 void Blackbox_Dump(void)
 {
     static const char *const state_names[] = {
-        "WAIT", "DRV", "LOST", "AMBIG", "MOT", "ERATE", "CTRL_TO", "CRN_TO", "AV_ERR", "AV_STL"
+        "WAIT", "DRV", "FIN", "LOST", "AMBIG", "MOT", "ERATE", "CTRL_TO", "CRN_TO", "AV_ERR", "AV_STL"
     };
+    _Static_assert(sizeof state_names / sizeof state_names[0] == AVOIDANCE_STALL + 1, "bb state_names mismatch");
     static const char *const phase_names[] = {
         "FLW", "CHK", "SCN", "T_OUT", "SHFT", "ALGN", "PASS", "T_IN", "REJN", "STOP"
     };

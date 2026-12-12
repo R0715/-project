@@ -2,13 +2,14 @@
 
 enum {
     FRONT_TRIGGER_MM = 230,
-    SIDE_TRIGGER_MM = 230,
+    SIDE_TRIGGER_MM = 155,
     FRONT_SLOW_MM = 380,
     SIDE_SLOW_MM = 300,
     RELEASE_MARGIN_MM = 45,
     HARD_CONTACT_MM = 50,
     EMERGENCY_MM = 95,
-    IMMEDIATE_TRIGGER_MM = 200,
+    FRONT_IMMEDIATE_MM = 200,
+    SIDE_IMMEDIATE_MM = 140,
     CLOSE_HOLD_MM = 140,
     CLOSE_HOLD_MS = 450,
     SIDE_PREFERENCE_MARGIN_MM = 150,
@@ -16,12 +17,12 @@ enum {
     DRIVE_FRONT_CLEARANCE_MM = 160,
     DRIVE_OUTER_CLEARANCE_MM = 130,
     DYNAMIC_OUT_FRONT_MM = 240,
-    OBSTACLE_HUG_MIN_MM = 165,
-    OBSTACLE_HUG_CLEAR_MM = 230,
+    OBSTACLE_HUG_MIN_MM = 185,
+    OBSTACLE_HUG_CLEAR_MM = 240,
     SENSOR_TIMEOUT_MS = 1500,
     SETTLE_MS = 120,
     CHECK_TIMEOUT_MS = 2100,
-    SCAN_TIMEOUT_MS = 3500,
+    SCAN_TIMEOUT_MS = 5000,
     TURN_TIMEOUT_MS = 2500,
     TRAVEL_TIMEOUT_MS = 9000,
     SAMPLE_GAP_MS = 10,
@@ -38,7 +39,7 @@ enum {
     FAST_REJOIN_FRAMES = 3,
     FOLLOW_LIMIT_PWM = 220,
     TURN_PWM = 255,
-    PIVOT_MIN_PWM = 195,
+    PIVOT_MIN_PWM = 215,
     PIVOT_SLOW_ERR_MM = 38,
     SHIFT_OUT_PWM = 205,
     DYNAMIC_PIVOT_PWM = 225,
@@ -56,7 +57,7 @@ enum {
     /* V18 dimensions & progressive curve-safe dynamic arc-orbit parameters. */
     WHEEL_TRACK_MM = 147,
     YAW_SCALE = 1000,
-    SCAN_YAW_MM = WHEEL_TRACK_MM * 524 / 1000,            /* ~30 degrees in-place scan. */
+    SCAN_YAW_MM = WHEEL_TRACK_MM * 838 / 1000,            /* ~48 degrees in-place scan. */
     OUT_YAW_SMALL_MM = WHEEL_TRACK_MM * 489 / 1000,       /* ~28 degrees gentle initial pivot. */
     OUT_YAW_MED_MM = WHEEL_TRACK_MM * 733 / 1000,         /* ~42 degrees medium initial pivot. */
     OUT_YAW_CLOSE_MM = WHEEL_TRACK_MM * 1222 / 1000,      /* ~70 degrees close face-hug pivot (no reverse). */
@@ -85,11 +86,11 @@ enum {
     POST_BYPASS_REARM_MIN_MM = 120,                       /* Minimum travel before early old-side clear re-arms. */
     POST_BYPASS_MAX_MM = 600,                             /* Force full old-side re-arm after 60 cm. */
     ALIGN_TIMEOUT_MS = 4000,
-    ALIGN_FAST_LOCK_MM = 65,
-    ALIGN_ADVANCE_MM = 85,
+    ALIGN_FAST_LOCK_MM = 50,
+    ALIGN_ADVANCE_MM = 76,
     ALIGN_LOST_AFTER_MM = 12,
     ALIGN_ADVANCE_PWM = 180,
-    ALIGN_TURN_PWM = 205,
+    ALIGN_TURN_PWM = 245,
     ALIGN_CONFIRM_FRAMES = 2,
     ALIGN_LOCK_FRAMES = 2,
     MAX_DARK_FLOOR_RETRIES = 2,
@@ -228,18 +229,11 @@ static bool ranges_ready(const ObstacleAvoidance *avoidance, uint32_t now)
     return true;
 }
 
-static bool within(const ObstacleAvoidance *avoidance, uint16_t mm)
+static bool immediate_triggered(const ObstacleAvoidance *avoidance)
 {
-    return avoidance->ranges[PA6_SONAR_LEFT].mm <= mm ||
-           avoidance->ranges[PA6_SONAR_FRONT].mm <= mm ||
-           avoidance->ranges[PA6_SONAR_RIGHT].mm <= mm;
-}
-
-static bool raw_within(const ObstacleAvoidance *avoidance, uint16_t mm)
-{
-    return avoidance->ranges[PA6_SONAR_LEFT].raw_mm <= mm ||
-           avoidance->ranges[PA6_SONAR_FRONT].raw_mm <= mm ||
-           avoidance->ranges[PA6_SONAR_RIGHT].raw_mm <= mm;
+    return effective_range_mm(&avoidance->ranges[PA6_SONAR_FRONT]) <= FRONT_IMMEDIATE_MM ||
+           effective_range_mm(&avoidance->ranges[PA6_SONAR_LEFT]) <= SIDE_IMMEDIATE_MM ||
+           effective_range_mm(&avoidance->ranges[PA6_SONAR_RIGHT]) <= SIDE_IMMEDIATE_MM;
 }
 
 static bool blocked(const ObstacleAvoidance *avoidance)
@@ -1096,9 +1090,9 @@ AvoidanceCommand obstacle_avoidance_step(ObstacleAvoidance *avoidance, uint32_t 
                     avoidance->post_bypass = false;
                 } else {
                     if (avoidance->ranges[PA6_SONAR_FRONT].blocked ||
-                        effective_range_mm(&avoidance->ranges[PA6_SONAR_FRONT]) <= IMMEDIATE_TRIGGER_MM ||
+                        effective_range_mm(&avoidance->ranges[PA6_SONAR_FRONT]) <= FRONT_IMMEDIATE_MM ||
                         avoidance->ranges[new_side].blocked ||
-                        effective_range_mm(&avoidance->ranges[new_side]) <= IMMEDIATE_TRIGGER_MM ||
+                        effective_range_mm(&avoidance->ranges[new_side]) <= SIDE_IMMEDIATE_MM ||
                         old_side_close) {
                         avoidance->post_bypass = false;
                         return enter(avoidance, AVOID_CHECK, now, left_mm, right_mm);
@@ -1112,8 +1106,7 @@ AvoidanceCommand obstacle_avoidance_step(ObstacleAvoidance *avoidance, uint32_t 
                 }
             }
         }
-        if (blocked(avoidance) || raw_within(avoidance, IMMEDIATE_TRIGGER_MM) ||
-            within(avoidance, IMMEDIATE_TRIGGER_MM)) {
+        if (blocked(avoidance) || immediate_triggered(avoidance)) {
             return enter(avoidance, AVOID_CHECK, now, left_mm, right_mm);
         }
         return effective_range_mm(&avoidance->ranges[PA6_SONAR_FRONT]) <= FRONT_SLOW_MM ||

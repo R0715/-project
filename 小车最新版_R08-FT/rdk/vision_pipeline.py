@@ -242,8 +242,8 @@ def detect_finish_line_hough(
         edges,
         rho=1,
         theta=np.pi / 180.0,
-        threshold=36,
-        minLineLength=int(rw * 0.34),
+        threshold=44,
+        minLineLength=int(rw * 0.42),
         maxLineGap=16,
     )
     if lines is None:
@@ -256,10 +256,10 @@ def detect_finish_line_hough(
         dx = abs(x2 - x1)
         dy = abs(y2 - y1)
         length = math.hypot(dx, dy)
-        if dx < int(rw * 0.30):
+        if dx < int(rw * 0.42):
             continue
         angle = math.degrees(math.atan2(dy, max(1, dx)))
-        if angle > 36.0:
+        if angle > 18.0:
             continue
 
         # 沿法向向外偏移 14px（避开近景粗黑带本体）校验上下双侧均为白布

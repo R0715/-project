@@ -9,7 +9,7 @@
 
 enum {
     WHEEL_CIRCUMFERENCE_MM = 151,
-    MOTION_CHECK_MS = 1200,
+    MOTION_CHECK_MS = 1800,
     MOTION_MIN_MM = 4
 };
 
@@ -37,15 +37,17 @@ enum {
     CORNER_EDGE_SAMPLES = 1 + 20 / SAMPLE_MS,
     CORNER_CENTER_SAMPLES = 1 + 20 / SAMPLE_MS,
     CORNER_TIMEOUT_MS = 3000,
-    SENSOR_STARTUP_MS = 5000,
-    CENTERED_START_MS = 300,
+    START_ALL_BLACK_MS = 5000,
+    START_LAUNCH_MAX_MS = 600,
+    FINISH_ARM_AFTER_MS = 5000,
+    FINISH_TRACK_HISTORY_MS = 300,
+    FINISH_POST_AVOID_MS = 1500,
     AMBIGUOUS_CONFIRM_MS = 600,
     CONTROL_DEADLINE_MS = 60,
     ENCODER_WINDOW_MS = 20,
     ENCODER_MAX_COUNTS_PER_MS = 12
 };
 
-static const float center_tolerance_mm = 12.0f;
 static const float corner_exit_mm = 18.0f;
 static const float corner_edge_mm = 40.0f;
 
@@ -63,7 +65,14 @@ typedef struct {
 
 static volatile RunState run_state;
 static volatile uint32_t last_control_ms;
-static uint32_t centered_since_ms;
+static bool all_black_pending;
+static uint32_t all_black_since_ms;
+static uint32_t drive_started_ms;
+static bool left_start_bar;
+static uint32_t normal_track_ms;
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+static uint32_t last_avoid_end_ms;
+#endif
 static bool white_pending;
 static uint32_t white_since_ms;
 static bool ambiguous_pending;
@@ -73,6 +82,7 @@ static VisionRecovery vision;
 static uint32_t wait_since_ms;
 static uint8_t reacquire_samples;
 static uint8_t last_left_percent, last_right_percent;
+static uint8_t probe_left_percent, probe_right_percent;
 static volatile uint8_t last_black_mask, stopped_black_mask;
 static uint32_t last_encoder_ms;
 static int32_t previous_left, previous_right;
@@ -122,6 +132,9 @@ void Control_Init(void)
     recovery_phase = RECOVERY_IDLE;
     vision = (VisionRecovery){0};
     reacquire_samples = 0;
+    normal_track_ms = 0u;
+    probe_left_percent = 0u;
+    probe_right_percent = 0u;
 }
 
 static uint32_t movement_counts(int32_t count, int32_t previous)
@@ -148,39 +161,23 @@ static void check_encoders(uint32_t now)
     last_encoder_ms = now;
 }
 
-static unsigned black_bit_count(uint8_t mask)
-{
-    unsigned count = 0u;
-    for (unsigned ch = 0u; ch < 8u; ++ch) {
-        if ((mask & (1u << ch)) != 0u) {
-            ++count;
-        }
-    }
-    return count;
-}
-
-static bool line_is_centered(void)
-{
-    return line.status == LINE_FOLLOW_TRACKING && (line.black_mask & 0x18u) != 0u &&
-           line.error_mm >= -center_tolerance_mm && line.error_mm <= center_tolerance_mm;
-}
-
-static void start_if_centered(uint32_t now)
+static void start_if_all_black(uint32_t now)
 {
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
     if (encoder_counts_left == 0u || encoder_counts_right == 0u) {
         return;
     }
 #endif
-    if (now < SENSOR_STARTUP_MS || !line_is_centered() || black_bit_count(line.black_mask) > 3u) {
-        centered_since_ms = 0;
+    if (line.black_mask != 0xFFu) {
+        all_black_pending = false;
         return;
     }
-    if (centered_since_ms == 0u) {
-        centered_since_ms = now;
+    if (!all_black_pending) {
+        all_black_pending = true;
+        all_black_since_ms = now;
         return;
     }
-    if (now - centered_since_ms < CENTERED_START_MS) {
+    if (now - all_black_since_ms < START_ALL_BLACK_MS) {
         return;
     }
     if (!Motor_Arm()) {
@@ -195,8 +192,13 @@ static void start_if_centered(uint32_t now)
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
     start_left_counts = previous_left;
     start_right_counts = previous_right;
+    last_avoid_end_ms = 0u;
 #endif
     last_encoder_ms = SysTick_Millis();
+    drive_started_ms = last_control_ms;
+    left_start_bar = false;
+    normal_track_ms = 0u;
+    all_black_pending = false;
     run_state = DRIVING;
 }
 
@@ -304,6 +306,8 @@ static void begin_probe(void)
         corner = (CornerState){0};
     }
     recovery_phase = RECOVERY_PROBE;
+    probe_left_percent = left;
+    probe_right_percent = right;
     set_drive_pwm(left, right);
 }
 
@@ -359,8 +363,12 @@ static bool line_ready_to_track(uint32_t now, bool valid_line)
         VisionSnapshot snap;
         VisionUart_GetSnapshot(&snap);
         VisionRecovery_Step(&vision, &snap, now, white_since_ms, PROBE_PWM_PERCENT);
-        if (vision.mode != VIS_PASSIVE) {
+        if (vision.mode == VIS_STEER) {
             set_drive_pwm(vision.left, vision.right);
+        } else if (vision.mode == VIS_HOLD) {
+            set_drive_pwm(0u, 0u);
+        } else {
+            set_drive_pwm(probe_left_percent, probe_right_percent);
         }
     }
     return false;
@@ -442,6 +450,7 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
     }
     if (avoidance_had_control || command.action == AVOID_RESUME_TRACK) {
         Control_Init();
+        last_avoid_end_ms = now;
         line = line_follow_step(&line_state, &config, raw, now);
         avoidance_had_control = false;
         avoidance_motion.left_direction = 0;
@@ -480,7 +489,8 @@ void Control_Step(uint32_t now)
         last_black_mask = line.black_mask;
     }
     if (run_state == WAITING) {
-        start_if_centered(now);
+        start_if_all_black(now);
+        now = last_control_ms;
     }
     if (run_state != DRIVING) {
         return;
@@ -491,6 +501,40 @@ void Control_Step(uint32_t now)
         return;
     }
 #endif
+    if (!left_start_bar && line.black_mask != 0xFFu) {
+        left_start_bar = true;
+    }
+    if (!left_start_bar && now - drive_started_ms < START_LAUNCH_MAX_MS) {
+        ambiguous_pending = false;
+        uint8_t launch = TRACK_BASE_PERCENT;
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+        if ((unsigned)launch * 10u > track_limit) {
+            launch = (uint8_t)(track_limit / 10u);
+        }
+#else
+        check_encoders(now);
+        if (run_state != DRIVING) {
+            return;
+        }
+#endif
+        set_drive_pwm(launch, launch);
+        return;
+    }
+    const bool avoid_clear =
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+        last_avoid_end_ms == 0u || now - last_avoid_end_ms >= FINISH_POST_AVOID_MS;
+#else
+        true;
+#endif
+    if (left_start_bar &&
+        recovery_phase == RECOVERY_IDLE &&
+        avoid_clear &&
+        now - drive_started_ms >= FINISH_ARM_AFTER_MS &&
+        normal_track_ms >= FINISH_TRACK_HISTORY_MS &&
+        line.black_mask == 0xFFu) {
+        stop(FINISHED);
+        return;
+    }
     const CornerDirection hint = wide_corner_hint(line.black_mask);
     const bool ambiguous = line.status == LINE_FOLLOW_AMBIGUOUS &&
         (hint == CORNER_NONE || (corner.direction != CORNER_NONE && corner.direction != hint));
@@ -532,6 +576,9 @@ void Control_Step(uint32_t now)
     ambiguous_pending = false;
     if (!line_ready_to_track(now, line.black_mask != 0u && !ambiguous)) {
         return;
+    }
+    if (line.status == LINE_FOLLOW_TRACKING && normal_track_ms < FINISH_TRACK_HISTORY_MS) {
+        normal_track_ms += SAMPLE_MS;
     }
     update_corner(now, hint);
     if (run_state != DRIVING) {

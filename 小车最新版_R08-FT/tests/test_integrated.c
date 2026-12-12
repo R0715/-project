@@ -109,6 +109,11 @@ static void center_line(void)
     set_gray(CH5_A, CH4_B | CH5_B); /* CH4 and CH5. */
 }
 
+static void all_black_line(void)
+{
+    set_gray(0xFFFFu, 0xFFFFu);
+}
+
 static void advance(uint32_t duration_ms)
 {
     static const Pa6SonarSensor order[] = {
@@ -135,7 +140,10 @@ static void advance(uint32_t duration_ms)
 static void start_tracking(void)
 {
     run_state = WAITING;
-    last_control_ms = centered_since_ms = last_encoder_ms = simulated_ms = 0u;
+    last_control_ms = last_encoder_ms = simulated_ms = 0u;
+    all_black_pending = false;
+    all_black_since_ms = drive_started_ms = normal_track_ms = last_avoid_end_ms = 0u;
+    left_start_bar = false;
     irq_mask = 0u;
     count_left = count_right = pwm_left = pwm_right = 0;
     simulate_motion = false;
@@ -146,11 +154,14 @@ static void start_tracking(void)
     set_range(PA6_SONAR_LEFT, PA6_SONAR_CLEAR, 4000u);
     set_range(PA6_SONAR_FRONT, PA6_SONAR_CLEAR, 4000u);
     set_range(PA6_SONAR_RIGHT, PA6_SONAR_CLEAR, 4000u);
-    center_line();
-    advance(SENSOR_STARTUP_MS + CENTERED_START_MS - SAMPLE_MS);
+    all_black_line();
+    advance(START_ALL_BLACK_MS);
     assert(run_state == WAITING && !motor_armed);
     advance(SAMPLE_MS);
     assert(run_state == DRIVING && motor_armed && pwm_left == 280 && pwm_right == 280);
+    center_line();
+    advance(SAMPLE_MS);
+    assert(left_start_bar && pwm_left == 280 && pwm_right == 280);
 }
 
 static void next_reading(Pa6SonarSensor sensor)
@@ -264,22 +275,23 @@ static void start_camera_probe(void)
     advance(20);
     assert(vision.mode == VIS_PASSIVE);
     publish(0, -50, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_STEER && pwm_left == 130 && pwm_right == 180);
+    assert(vision.mode == VIS_STEER && pwm_left == 110 && pwm_right == 180);
 }
 
 static void test_camera_recovery(void)
 {
     start_camera_probe();
     publish(1, 50, VISION_FLAG_LINE_VALID);
-    assert(pwm_left == 180 && pwm_right == 130);
+    assert(pwm_left == 180 && pwm_right == 110);
     publish(2, 127, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_HOLD && !pwm_left && !pwm_right);
+    assert(vision.mode == VIS_PASSIVE && pwm_left == 180 && pwm_right == 180);
     publish(3, 0, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_HOLD);
+    assert(vision.mode == VIS_PASSIVE);
     publish(4, 0, VISION_FLAG_LINE_VALID);
     assert(vision.mode == VIS_STEER && pwm_left == 180 && pwm_right == 180);
-    publish(5, 0, VISION_FLAG_LINE_VALID | VISION_FLAG_FINISH_LINE);
-    assert(vision.mode == VIS_HOLD && !pwm_left && !pwm_right);
+    /* False VISION_FLAG_FINISH_LINE must NEVER freeze the car in VIS_HOLD! */
+    publish(5, -50, VISION_FLAG_LINE_VALID | VISION_FLAG_FINISH_LINE);
+    assert(vision.mode == VIS_STEER && pwm_left == 110 && pwm_right == 180);
     center_line();
     advance(SAMPLE_MS);
     assert(recovery_phase == RECOVERY_PROBE);
@@ -288,10 +300,22 @@ static void test_camera_recovery(void)
 
     start_camera_probe();
     advance(250);
-    assert(vision.mode == VIS_HOLD && !pwm_left && !pwm_right);
+    assert(vision.mode == VIS_PASSIVE && pwm_left == 180 && pwm_right == 180);
     start_camera_probe();
     for (unsigned i = 0; i < 55; ++i) publish(0, -50, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_HOLD && !pwm_left && !pwm_right);
+    assert(vision.mode == VIS_PASSIVE && pwm_left == 180 && pwm_right == 180);
+
+    /* Sharp left corner probe + false fin=1 keeps turning into the corner rather than freezing (0,0). */
+    start_tracking();
+    set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | CH4_B | CH5_B);
+    advance(SAMPLE_MS);
+    assert(corner.direction == CORNER_LEFT && pwm_left == 0 && pwm_right == 280);
+    set_gray(0, 0);
+    advance(LINE_LOSS_CONFIRM_MS + SAMPLE_MS);
+    assert(recovery_phase == RECOVERY_PROBE && pwm_left == 0 && pwm_right == 180);
+    publish(10, 0, VISION_FLAG_FINISH_LINE);
+    assert(vision.mode == VIS_PASSIVE && pwm_left == 0 && pwm_right == 180);
+
     start_camera_probe();
     set_range(PA6_SONAR_FRONT, PA6_SONAR_ECHO, 130);
     next_reading(PA6_SONAR_FRONT);
@@ -306,6 +330,34 @@ static void test_camera_recovery(void)
     assert(run_state == LINE_LOST && !pwm_left && !pwm_right);
 }
 
+static void test_finish_line_with_avoidance_guard(void)
+{
+    start_tracking();
+    detect_front_obstacle();
+    simulate_motion = true;
+    advance(180u);
+    set_range(PA6_SONAR_FRONT, PA6_SONAR_CLEAR, 4000u);
+    set_gray(0u, 0u);
+    for (unsigned steps = 0; steps < 3000u && avoidance.phase != AVOID_REJOIN; ++steps) {
+        advance(SAMPLE_MS);
+    }
+    center_line();
+    for (unsigned steps = 0; steps < 300u && avoidance.phase != AVOID_FOLLOW; ++steps) {
+        advance(SAMPLE_MS);
+    }
+    assert(avoidance.phase == AVOID_FOLLOW);
+    /* Right after avoidance resume (< FINISH_POST_AVOID_MS), 0xFF must not prematurely stop. */
+    all_black_line();
+    advance(SAMPLE_MS);
+    assert(run_state == DRIVING);
+    center_line();
+    advance(FINISH_ARM_AFTER_MS + FINISH_POST_AVOID_MS);
+    assert(run_state == DRIVING && normal_track_ms >= FINISH_TRACK_HISTORY_MS);
+    all_black_line();
+    advance(SAMPLE_MS);
+    assert(run_state == FINISHED && pwm_left == 0 && pwm_right == 0);
+}
+
 int main(void)
 {
     test_camera_recovery();
@@ -315,6 +367,7 @@ int main(void)
     test_sonar_fault_preempts_line_motion();
     test_bypass_rejoins_tracking();
     test_avoidance_stall_protection();
+    test_finish_line_with_avoidance_guard();
     puts("PA6 200 Hz integrated tracking, clearance, sonar fault, stall and lane rejoin passed");
     return 0;
 }

@@ -48,7 +48,7 @@ int main(void) {
         if (i == 1) assert(state.mode == VIS_STEER && state.left < state.right);
         if (i == 2) assert(state.mode == VIS_STEER && state.left == state.right);
         if (i == 3) assert(state.mode == VIS_STEER && state.left > state.right);
-        if (i == 4) assert(state.mode == VIS_HOLD && !state.left && !state.right);
+        if (i == 4) assert(state.mode == VIS_PASSIVE && !state.left && !state.right);
         printf("mode=%d PWM request L=%d R=%d\n", state.mode, state.left, state.right);
     }
 }

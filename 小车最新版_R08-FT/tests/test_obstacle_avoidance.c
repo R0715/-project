@@ -94,10 +94,10 @@ static void test_no_space_and_rollover(void)
 {
     ObstacleAvoidance avoidance = {0};
     const uint32_t start = UINT32_MAX - 40u;
-    scan(&avoidance, start, 210u, 80u, 210u);
+    scan(&avoidance, start, 145u, 80u, 145u);
     assert(step(&avoidance, start) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
     for (uint32_t elapsed = 100u; elapsed <= 2100u; elapsed += 100u) {
-        scan(&avoidance, start + elapsed, 210u, 300u, 210u);
+        scan(&avoidance, start + elapsed, 145u, 300u, 145u);
         assert(step(&avoidance, start + elapsed) == AVOID_BRAKE);
     }
     assert(avoidance.phase == AVOID_STOPPED && avoidance.fault == AVOID_NO_SPACE);
@@ -221,11 +221,11 @@ static void test_detour_and_timeout(int side, bool recover)
 {
     ObstacleAvoidance avoidance = {0};
     for (uint32_t now = 5u; now <= 185u; now += 90u) {
-        scan(&avoidance, now, side < 0 ? 4500u : 220u, 250u, side > 0 ? 4500u : 220u);
+        scan(&avoidance, now, side < 0 ? 4500u : 150u, 250u, side > 0 ? 4500u : 150u);
         (void)step(&avoidance, now);
     }
     assert(avoidance.phase == AVOID_CHECK);
-    scan(&avoidance, 230u, side < 0 ? 4500u : 220u, 200u, side > 0 ? 4500u : 220u);
+    scan(&avoidance, 230u, side < 0 ? 4500u : 150u, 200u, side > 0 ? 4500u : 150u);
     assert(step(&avoidance, 230u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
     assert(avoidance.side == side);
 
@@ -319,10 +319,10 @@ static int8_t run_scan_case(uint16_t lf_mm, uint16_t rf_mm, uint16_t l_side_mm,
     for (unsigned i = 0u; i < 450u; ++i) {
         now += 5u;
         const int32_t yaw_mm = l_mm - r_mm;
-        if (yaw_mm <= -70) {
+        if (yaw_mm <= -115) {
             saw_left_pivot = true;
         }
-        if (yaw_mm >= 70) {
+        if (yaw_mm >= 115) {
             saw_right_pivot = true;
         }
         const uint16_t front_mm = yaw_mm <= -35 ? lf_mm : (yaw_mm >= 35 ? rf_mm : 260u);
@@ -368,11 +368,11 @@ static void test_post_bypass_ignores_same_obstacle_then_rearms(void)
 {
     ObstacleAvoidance avoidance = {0};
     for (uint32_t now = 5u; now <= 185u; now += 90u) {
-        scan(&avoidance, now, 4500u, 250u, 220u);
+        scan(&avoidance, now, 4500u, 250u, 150u);
         (void)step(&avoidance, now);
     }
     assert(avoidance.phase == AVOID_CHECK);
-    scan(&avoidance, 230u, 4500u, 200u, 220u);
+    scan(&avoidance, 230u, 4500u, 200u, 150u);
     assert(step(&avoidance, 230u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
     assert(avoidance.side == -1);
 
@@ -429,9 +429,9 @@ static void test_post_bypass_ignores_same_obstacle_then_rearms(void)
            .action == AVOID_USE_TRACK);
     assert(avoidance.phase == AVOID_FOLLOW && avoidance.post_bypass);
 
-    /* At 500 mm while R is still 210 mm (<= 275 mm), wait for old-side clear before re-arming. */
+    /* At 500 mm while R is still 180 mm (<= 200 mm), wait for old-side clear before re-arming. */
     now += 40u;
-    scan(&avoidance, now, 4500u, 4500u, 210u);
+    scan(&avoidance, now, 4500u, 4500u, 180u);
     assert(obstacle_avoidance_step(&avoidance, now, rejoin_l + 500, rejoin_r + 500, &centered)
            .action == AVOID_USE_TRACK);
     assert(avoidance.phase == AVOID_FOLLOW && avoidance.post_bypass);
@@ -448,11 +448,11 @@ static void test_post_bypass_ignores_same_obstacle_then_rearms(void)
 
     /* A subsequent obstacle on side or front now triggers AVOID_CHECK normally. */
     now += 40u;
-    scan(&avoidance, now, 4500u, 4500u, 220u);
+    scan(&avoidance, now, 4500u, 4500u, 150u);
     assert(obstacle_avoidance_step(&avoidance, now, rejoin_l + 530, rejoin_r + 530, &centered)
            .action == AVOID_LIMIT_TRACK);
     now += 40u;
-    scan(&avoidance, now, 4500u, 4500u, 220u);
+    scan(&avoidance, now, 4500u, 4500u, 150u);
     assert(obstacle_avoidance_step(&avoidance, now, rejoin_l + 540, rejoin_r + 540, &centered)
            .action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_CHECK);
@@ -545,6 +545,7 @@ static void test_steep_reentry_aligns_before_resuming_and_rejects_dark_floor(voi
     avoidance.target_yaw_scaled = 180 * 1000; /* +70 deg heading (~180 mm wheel diff). */
 
     const double pi = 3.14159265358979323846;
+    const double sensor_ahead_mm = 71.0; /* Measured axle-to-line distance. */
     double x = -110.0;
     double y = 0.0;
     double theta = 70.0 * pi / 180.0;
@@ -560,7 +561,7 @@ static void test_steep_reentry_aligns_before_resuming_and_rejects_dark_floor(voi
         uint8_t mask = 0u;
         for (int ch = 0; ch < 8; ++ch) {
             const double offset = -42.0 + 12.0 * (double)ch;
-            const double sx = x + 80.0 * sin(theta) + offset * cos(theta);
+            const double sx = x + sensor_ahead_mm * sin(theta) + offset * cos(theta);
             if (fabs(sx) <= 11.0) {
                 mask |= (uint8_t)(1u << ch);
             }
@@ -690,9 +691,9 @@ static void test_progressive_small_angle_expands_dynamically_for_wide_obstacle(v
     /* F = 240 mm starts with small ~28 deg turn-out (target ~71 mm), then dynamically expands past 45 deg
      * during SHIFT_OUT / PASS if a wide obstacle still blocks the front-inner corner. */
     ObstacleAvoidance avoidance = {0};
-    scan(&avoidance, 10u, 180u, 240u, 1000u);
+    scan(&avoidance, 10u, 135u, 240u, 1000u);
     assert(step(&avoidance, 10u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
-    scan(&avoidance, 160u, 180u, 240u, 1000u);
+    scan(&avoidance, 160u, 135u, 240u, 1000u);
     assert(step(&avoidance, 160u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
     assert(avoidance.side == 1);
     assert(avoidance.target_yaw_scaled == 71 * 1000);
@@ -758,12 +759,12 @@ static void test_post_bypass_directional_suppression(void)
     assert(obstacle_avoidance_step(&a_front, now, 450, 450, &centered).action == AVOID_BRAKE);
     assert(a_front.phase == AVOID_CHECK);
 
-    /* Case B: New obstacle on opposite side (RIGHT = 150 mm) at 100 mm & 500 mm triggers immediately! */
+    /* Case B: New obstacle on opposite side (RIGHT = 135 mm) at 100 mm & 500 mm triggers immediately! */
     ObstacleAvoidance a_opp = avoidance;
     a_opp.entry_left_mm = 350;
     a_opp.entry_right_mm = 350;
     now += 40u;
-    scan(&a_opp, now, 210u, 800u, 150u);
+    scan(&a_opp, now, 210u, 800u, 135u);
     assert(obstacle_avoidance_step(&a_opp, now, 450, 450, &centered).action == AVOID_BRAKE);
     assert(a_opp.phase == AVOID_CHECK);
 
@@ -876,8 +877,22 @@ static void test_intermittent_very_close_echo_delays_resume(void)
     assert(avoidance.side == -1);
 }
 
+static void test_far_side_sonar_only_slows_without_false_bypass(void)
+{
+    /* Reproduce Issue #1: L=164 mm, F=2478 mm, R=CLR must stay in AVOID_FOLLOW (AVOID_LIMIT_TRACK),
+     * not enter AVOID_CHECK for a false right-side bypass. */
+    ObstacleAvoidance avoidance = {0};
+    uint32_t now = 10u;
+    for (int k = 0; k < 4; ++k, now += 45u) {
+        scan(&avoidance, now, 164u, 2478u, 4500u);
+        assert(obstacle_avoidance_step(&avoidance, now, k * 10, k * 10, &centered).action == AVOID_LIMIT_TRACK);
+        assert(avoidance.phase == AVOID_FOLLOW);
+    }
+}
+
 int main(void)
 {
+    test_far_side_sonar_only_slows_without_false_bypass();
     test_intermittent_very_close_echo_delays_resume();
     test_scan_checks_fresh_centered_side_ranges();
     test_alignment_brakes_when_line_slips_out_of_view();

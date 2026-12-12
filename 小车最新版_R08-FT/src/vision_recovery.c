@@ -1,14 +1,12 @@
 #include "vision_recovery.h"
 
-enum { CENTER_BAND = 5, MAX_DIFFERENTIAL = 10 };
+enum { CENTER_BAND = 5, MAX_DIFFERENTIAL = 14 };
 
 static void invalidate(VisionRecovery *s)
 {
     s->pending = false;
-    if (s->mode != VIS_PASSIVE) {
-        s->mode = VIS_HOLD;
-        s->left = s->right = 0;
-    }
+    s->mode = VIS_PASSIVE;
+    s->left = s->right = 0u;
 }
 
 void VisionRecovery_Step(VisionRecovery *s, const VisionSnapshot *frame,
@@ -21,12 +19,7 @@ void VisionRecovery_Step(VisionRecovery *s, const VisionSnapshot *frame,
         invalidate(s);
         return;
     }
-    if ((d->flags & VISION_FLAG_FINISH_LINE) || d->speed_hint == 0u) {
-        s->mode = VIS_HOLD;
-        invalidate(s);
-        return;
-    }
-    if (!(d->flags & VISION_FLAG_LINE_VALID) || d->line_offset < -100 ||
+    if (d->speed_hint == 0u || !(d->flags & VISION_FLAG_LINE_VALID) || d->line_offset < -100 ||
         d->line_offset > 100 || d->obs_side > VISION_OBS_CENTER || d->speed_hint > 100u) {
         invalidate(s);
         return;
@@ -43,10 +36,8 @@ void VisionRecovery_Step(VisionRecovery *s, const VisionSnapshot *frame,
     s->last_new_ms = frame->last_rx_ms;
     s->pending = true;
     if (!confirmed) {
-        if (s->mode == VIS_STEER) {
-            s->mode = VIS_HOLD;
-            s->left = s->right = 0u;
-        }
+        s->mode = VIS_PASSIVE;
+        s->left = s->right = 0u;
         return;
     }
 
