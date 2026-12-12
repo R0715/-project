@@ -473,9 +473,9 @@ static void test_close_left_and_right_obstacles_never_freeze(void)
 
     const AvoidanceCommand pivot_right = obstacle_avoidance_step(&avoidance, 155u, 0, 0, &white);
     assert(pivot_right.action == AVOID_DRIVE && pivot_right.left_pwm == 255 && pivot_right.right_pwm == -255);
-    assert(obstacle_avoidance_step(&avoidance, 160u, 36, -36, &white).action == AVOID_BRAKE);
+    assert(obstacle_avoidance_step(&avoidance, 160u, 90, -90, &white).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_SHIFT_OUT);
-    assert(obstacle_avoidance_step(&avoidance, 165u, 45, -27, &white).action == AVOID_DRIVE);
+    assert(obstacle_avoidance_step(&avoidance, 165u, 99, -81, &white).action == AVOID_DRIVE);
 
     /* 2. Close RIGHT obstacle (R = 85 mm <= 110 mm) with right-curve bias: must turn LEFT (side == -1). */
     obstacle_avoidance_reset(&avoidance);
@@ -890,8 +890,44 @@ static void test_far_side_sonar_only_slows_without_false_bypass(void)
     }
 }
 
+static void test_close_right_obstacle_escapes_without_shift_out_deadlock(void)
+{
+    /* Reproduce second-to-last crash: F=CLEAR, L=1815 mm, R=41 mm -> must choose large close-escape
+     * yaw (~70 deg = 179 mm) instead of 28 deg, and when R stays <= 50 mm in AVOID_SHIFT_OUT with
+     * front & left clear, must pivot/drive out to AVOID_PASS rather than deadlocking on AVOID_BRAKE. */
+    ObstacleAvoidance avoidance = {0};
+    scan(&avoidance, 10u, 1815u, 4500u, 41u);
+    assert(step(&avoidance, 10u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
+    scan(&avoidance, 160u, 1815u, 4500u, 41u);
+    assert(step(&avoidance, 160u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
+    assert(avoidance.side == -1);
+    assert(avoidance.target_yaw_scaled == -(int64_t)179 * 1000);
+
+    int32_t l_mm = -90, r_mm = 90;
+    assert(obstacle_avoidance_step(&avoidance, 165u, l_mm, r_mm, &white).action == AVOID_BRAKE);
+    assert(avoidance.phase == AVOID_SHIFT_OUT);
+
+    uint32_t now = 165u;
+    bool reached_pass = false;
+    for (unsigned i = 0u; i < 120u; ++i) {
+        now += 5u;
+        scan(&avoidance, now, 1783u, 4500u, 34u);
+        const AvoidanceCommand cmd = obstacle_avoidance_step(&avoidance, now, l_mm, r_mm, &white);
+        assert_no_reverse(&cmd);
+        if (avoidance.phase == AVOID_PASS) {
+            reached_pass = true;
+            break;
+        }
+        assert(cmd.action == AVOID_DRIVE);
+        l_mm += cmd.left_pwm >= 180 ? 3 : (cmd.left_pwm <= -180 ? -3 : (cmd.left_pwm > 0 ? 1 : -1));
+        r_mm += cmd.right_pwm >= 180 ? 3 : (cmd.right_pwm <= -180 ? -3 : (cmd.right_pwm > 0 ? 1 : -1));
+    }
+    assert(reached_pass);
+}
+
 int main(void)
 {
+    test_close_right_obstacle_escapes_without_shift_out_deadlock();
     test_far_side_sonar_only_slows_without_false_bypass();
     test_intermittent_very_close_echo_delays_resume();
     test_scan_checks_fresh_centered_side_ranges();

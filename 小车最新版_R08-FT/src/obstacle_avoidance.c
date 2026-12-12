@@ -2,14 +2,14 @@
 
 enum {
     FRONT_TRIGGER_MM = 230,
-    SIDE_TRIGGER_MM = 155,
+    SIDE_TRIGGER_MM = 160,
     FRONT_SLOW_MM = 380,
     SIDE_SLOW_MM = 300,
     RELEASE_MARGIN_MM = 45,
     HARD_CONTACT_MM = 50,
     EMERGENCY_MM = 95,
     FRONT_IMMEDIATE_MM = 200,
-    SIDE_IMMEDIATE_MM = 140,
+    SIDE_IMMEDIATE_MM = 145,
     CLOSE_HOLD_MM = 140,
     CLOSE_HOLD_MS = 450,
     SIDE_PREFERENCE_MARGIN_MM = 150,
@@ -304,25 +304,30 @@ static AvoidanceCommand hold_heading(int16_t pwm, int64_t error_mm, int16_t corr
                  clamp_pwm((int32_t)pwm - (int32_t)correction));
 }
 
-static int32_t initial_out_yaw_mm(uint16_t front_mm)
+static int32_t initial_out_yaw_mm(uint16_t front_mm, uint16_t inner_mm)
 {
-    if (front_mm >= 185u) {
-        return OUT_YAW_SMALL_MM;
+    if (front_mm < 115u || inner_mm < 95u) {
+        return OUT_YAW_CLOSE_MM;
     }
-    if (front_mm >= 115u) {
+    if (front_mm < 185u || inner_mm < 130u) {
         return OUT_YAW_MED_MM;
     }
-    return OUT_YAW_CLOSE_MM;
+    return OUT_YAW_SMALL_MM;
 }
 
 static AvoidanceCommand enter_turn_out(ObstacleAvoidance *avoidance, int8_t side, uint16_t front_mm,
                                        uint32_t now, int32_t left_mm, int32_t right_mm)
 {
+    const unsigned inner_sensor = side < 0 ? PA6_SONAR_RIGHT : PA6_SONAR_LEFT;
+    const uint16_t inner_mm = min_u16(
+        recent_close_mm(&avoidance->ranges[inner_sensor], now),
+        effective_range_mm(&avoidance->ranges[inner_sensor]));
+    const uint16_t clamped_front = front_mm > 400u ? 400u : front_mm;
     avoidance->side = side;
-    avoidance->pass_mm = front_mm > 400u ? 400u : front_mm;
+    avoidance->pass_mm = min_u16(clamped_front, inner_mm);
     avoidance->pose_left_mm = left_mm;
     avoidance->pose_right_mm = right_mm;
-    avoidance->target_yaw_scaled = (int64_t)side * initial_out_yaw_mm(avoidance->pass_mm) * YAW_SCALE;
+    avoidance->target_yaw_scaled = (int64_t)side * initial_out_yaw_mm(front_mm, inner_mm) * YAW_SCALE;
     avoidance->orbit_arc_twice_mm = 0;
     avoidance->forward_scaled = 0;
     avoidance->lateral_scaled = 0;
@@ -852,10 +857,28 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
     const uint16_t inner_clear = avoidance->ranges[inner].mm;
 
     if (phase != AVOID_TURN_OUT &&
-        (front_safe <= HARD_CONTACT_MM || outer_safe <= EMERGENCY_MM || inner_safe <= HARD_CONTACT_MM)) {
+        (front_safe <= HARD_CONTACT_MM || outer_safe <= EMERGENCY_MM)) {
         avoidance->centered_frames = 0u;
         avoidance->contact_frames = 0u;
         return brake;
+    }
+    if (phase != AVOID_TURN_OUT && inner_safe <= HARD_CONTACT_MM) {
+        if (phase == AVOID_SHIFT_OUT || phase == AVOID_PASS) {
+            if (outer_safe > DRIVE_OUTER_CLEARANCE_MM &&
+                (int64_t)avoidance->side * measured_yaw < MAX_OUTWARD_YAW_MM) {
+                return dynamic_outward_pivot(avoidance, measured_yaw);
+            }
+            if (outer_safe <= DRIVE_OUTER_CLEARANCE_MM || front_safe <= DRIVE_FRONT_CLEARANCE_MM) {
+                avoidance->centered_frames = 0u;
+                avoidance->contact_frames = 0u;
+                return brake;
+            }
+            /* Already turned to MAX_OUTWARD_YAW_MM with front & outer clear: drive away from inner obstacle. */
+        } else {
+            avoidance->centered_frames = 0u;
+            avoidance->contact_frames = 0u;
+            return brake;
+        }
     }
 
     if (phase == AVOID_TURN_OUT || phase == AVOID_SHIFT_OUT || phase == AVOID_PASS) {
