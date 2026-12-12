@@ -30,7 +30,7 @@ enum {
     TRACK_MAX_PERCENT = 34,
     CURVE_MIN_BASE_PERCENT = 20,
     CORNER_OUTER_PERCENT = 28,
-    PROBE_PWM_PERCENT = 18,
+    PROBE_PWM_PERCENT = 25,
     REACQUIRE_SAMPLES = 2,
     SAMPLE_MS = LINE_SAMPLE_MS,
     /* Keep 20 ms between the first and last confirming sample. */
@@ -39,9 +39,10 @@ enum {
     CORNER_TIMEOUT_MS = 3000,
     START_ALL_BLACK_MS = 5000,
     START_LAUNCH_MAX_MS = 600,
-    FINISH_ARM_AFTER_MS = 5000,
+    FINISH_ARM_AFTER_MS = 10000,
     FINISH_TRACK_HISTORY_MS = 300,
-    FINISH_POST_AVOID_MS = 1500,
+    FINISH_POST_AVOID_MS = 2500,
+    FINISH_CONFIRM_MS = 30,
     AMBIGUOUS_CONFIRM_MS = 600,
     CONTROL_DEADLINE_MS = 60,
     ENCODER_WINDOW_MS = 20,
@@ -70,6 +71,8 @@ static uint32_t all_black_since_ms;
 static uint32_t drive_started_ms;
 static bool left_start_bar;
 static uint32_t normal_track_ms;
+static bool finish_pending;
+static uint32_t finish_since_ms;
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
 static uint32_t last_avoid_end_ms;
 #endif
@@ -133,6 +136,8 @@ void Control_Init(void)
     vision = (VisionRecovery){0};
     reacquire_samples = 0;
     normal_track_ms = 0u;
+    finish_pending = false;
+    finish_since_ms = 0u;
     probe_left_percent = 0u;
     probe_right_percent = 0u;
 }
@@ -198,6 +203,8 @@ static void start_if_all_black(uint32_t now)
     drive_started_ms = last_control_ms;
     left_start_bar = false;
     normal_track_ms = 0u;
+    finish_pending = false;
+    finish_since_ms = 0u;
     all_black_pending = false;
     run_state = DRIVING;
 }
@@ -532,9 +539,23 @@ void Control_Step(uint32_t now)
         now - drive_started_ms >= FINISH_ARM_AFTER_MS &&
         normal_track_ms >= FINISH_TRACK_HISTORY_MS &&
         line.black_mask == 0xFFu) {
-        stop(FINISHED);
+        if (!finish_pending) {
+            finish_pending = true;
+            finish_since_ms = now;
+        } else if (now - finish_since_ms >= FINISH_CONFIRM_MS) {
+            stop(FINISHED);
+            return;
+        }
+        corner.edge_samples = 0;
+        corner.center_samples = 0;
+        reacquire_samples = 0;
+        ambiguous_pending = false;
+#if !defined(PA6_AVOIDANCE) || !PA6_AVOIDANCE
+        check_encoders(now);
+#endif
         return;
     }
+    finish_pending = false;
     const CornerDirection hint = wide_corner_hint(line.black_mask);
     const bool ambiguous = line.status == LINE_FOLLOW_AMBIGUOUS &&
         (hint == CORNER_NONE || (corner.direction != CORNER_NONE && corner.direction != hint));

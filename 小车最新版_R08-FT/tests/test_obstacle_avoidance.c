@@ -115,11 +115,11 @@ static void test_curve_bias_selection(void)
         r += 8; /* Left turn: right wheel travels further than left wheel. */
         assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_USE_TRACK);
     }
-    scan(&avoidance, now, 600u, 140u, 1000u);
+    scan(&avoidance, now, 600u, 110u, 1000u);
     assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_CHECK);
     now += 150u;
-    scan(&avoidance, now, 600u, 140u, 1000u);
+    scan(&avoidance, now, 600u, 110u, 1000u);
     assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_TURN_OUT && avoidance.side == -1);
 
@@ -133,20 +133,20 @@ static void test_curve_bias_selection(void)
         r += 4; /* Right turn. */
         assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_USE_TRACK);
     }
-    scan(&avoidance, now, 1000u, 140u, 600u);
+    scan(&avoidance, now, 1000u, 110u, 600u);
     assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_BRAKE);
     now += 150u;
-    scan(&avoidance, now, 1000u, 140u, 600u);
+    scan(&avoidance, now, 1000u, 110u, 600u);
     assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_TURN_OUT && avoidance.side == 1);
 
     /* Conflicting transient gray bias must not override a significantly wider open side. */
     obstacle_avoidance_reset(&avoidance);
-    scan(&avoidance, 5u, 320u, 140u, 850u);
+    scan(&avoidance, 5u, 320u, 110u, 850u);
     assert(step(&avoidance, 5u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
     avoidance.curve_bias = 350;
     avoidance.line_bias = -300;
-    scan(&avoidance, 155u, 320u, 140u, 850u);
+    scan(&avoidance, 155u, 320u, 110u, 850u);
     assert(step(&avoidance, 155u) == AVOID_BRAKE && avoidance.phase == AVOID_TURN_OUT);
     assert(avoidance.side == 1);
 }
@@ -925,8 +925,63 @@ static void test_close_right_obstacle_escapes_without_shift_out_deadlock(void)
     assert(reached_pass);
 }
 
+static void test_recent_right_echo_overrides_right_curve_bias(void)
+{
+    /* Reproduce Run 2 (ENC=14950..15606): after a right turn (positive curve_bias),
+     * right sonar briefly saw R=235 mm then bounced to CLEAR when obstacle reached front.
+     * Case 1: F=110 mm with R=235 mm seen 300 ms ago -> must turn LEFT (-1), not RIGHT (+1). */
+    ObstacleAvoidance avoidance = {0};
+    int32_t l = 0, r = 0;
+    uint32_t now = 10u;
+    for (unsigned i = 0u; i < 30u; ++i, now += 20u) {
+        scan(&avoidance, now, 1000u, 800u, i == 25u ? 235u : 800u);
+        l += 8;
+        r += 4;
+        assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action != AVOID_BRAKE);
+    }
+    now += 100u;
+    scan(&avoidance, now, 3361u, 110u, 4500u);
+    assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_BRAKE);
+    assert(avoidance.phase == AVOID_CHECK);
+    now += 150u;
+    scan(&avoidance, now, 3361u, 110u, 4500u);
+    assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_BRAKE);
+    assert(avoidance.phase == AVOID_TURN_OUT && avoidance.side == -1);
+
+    /* Case 2: F=146 mm with no recent side echo enters AVOID_SCAN instead of skipping scan. */
+    obstacle_avoidance_reset(&avoidance);
+    scan(&avoidance, 10u, 3361u, 146u, 4500u);
+    assert(step(&avoidance, 10u) == AVOID_BRAKE && avoidance.phase == AVOID_CHECK);
+    scan(&avoidance, 160u, 3361u, 146u, 4500u);
+    assert(step(&avoidance, 160u) == AVOID_BRAKE && avoidance.phase == AVOID_SCAN);
+
+    /* Case 3 (BB t=26050/27400): grazing R=273..302 mm echo + F=222 mm must still enter AVOID_SCAN
+     * rather than letting curve_bias or 273 mm side reading skip the 48-deg scan. */
+    obstacle_avoidance_reset(&avoidance);
+    l = r = 0;
+    now = 10u;
+    for (unsigned i = 0u; i < 30u; ++i, now += 20u) {
+        scan(&avoidance, now, 4500u, 800u, i >= 27u ? 273u : 800u);
+        l += 8;
+        r += 4;
+        (void)obstacle_avoidance_step(&avoidance, now, l, r, &centered);
+    }
+    now += 40u;
+    scan(&avoidance, now, 4500u, 222u, 4500u);
+    assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_LIMIT_TRACK);
+    now += 40u;
+    scan(&avoidance, now, 4500u, 222u, 4500u);
+    assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_BRAKE);
+    assert(avoidance.phase == AVOID_CHECK);
+    now += 150u;
+    scan(&avoidance, now, 4500u, 222u, 273u);
+    assert(obstacle_avoidance_step(&avoidance, now, l, r, &centered).action == AVOID_BRAKE);
+    assert(avoidance.phase == AVOID_SCAN);
+}
+
 int main(void)
 {
+    test_recent_right_echo_overrides_right_curve_bias();
     test_close_right_obstacle_escapes_without_shift_out_deadlock();
     test_far_side_sonar_only_slows_without_false_bypass();
     test_intermittent_very_close_echo_delays_resume();

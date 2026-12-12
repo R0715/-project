@@ -12,6 +12,9 @@ enum {
     SIDE_IMMEDIATE_MM = 145,
     CLOSE_HOLD_MM = 140,
     CLOSE_HOLD_MS = 450,
+    SIDE_NEAR_MEM_MM = 240,
+    SIDE_MEMORY_MS = 450,
+    SCAN_SIDE_SKIP_MM = 220,
     SIDE_PREFERENCE_MARGIN_MM = 150,
     FREE_SIDE_MM = 250,
     DRIVE_FRONT_CLEARANCE_MM = 160,
@@ -32,7 +35,7 @@ enum {
     LINE_BIAS_THRESHOLD = 96,
     SCAN_DWELL_MS = 185,
     SCAN_PWM = 240,
-    SCAN_MIN_FRONT_MM = 150,
+    SCAN_MIN_FRONT_MM = 115,
     CONFIRM_READINGS = 2,
     LEAVE_FRAMES = 3,
     REJOIN_FRAMES = 2,
@@ -145,11 +148,18 @@ static uint16_t recent_close_mm(const AvoidanceRange *range, uint32_t now)
                ? range->close_mm : UINT16_MAX;
 }
 
+static uint16_t recent_near_mm(const AvoidanceRange *range, uint32_t now)
+{
+    return range->near_mm != 0u && now - range->near_sample_ms < SIDE_MEMORY_MS
+               ? range->near_mm : UINT16_MAX;
+}
+
 static void reset_range_filters(ObstacleAvoidance *avoidance)
 {
     for (unsigned i = 0u; i < sizeof avoidance->ranges / sizeof avoidance->ranges[0]; ++i) {
         avoidance->ranges[i].history_count = 0u;
         avoidance->ranges[i].history_idx = 0u;
+        avoidance->ranges[i].near_mm = 0u;
     }
 }
 
@@ -192,6 +202,10 @@ void obstacle_avoidance_record(ObstacleAvoidance *avoidance, const Pa6SonarReadi
     if (raw_mm <= CLOSE_HOLD_MM) {
         range->close_mm = raw_mm;
         range->close_sample_ms = reading->sample_ms;
+    }
+    if (raw_mm <= SIDE_NEAR_MEM_MM) {
+        range->near_mm = raw_mm;
+        range->near_sample_ms = reading->sample_ms;
     }
     range->history[range->history_idx] = raw_mm;
     range->history_idx = (uint8_t)((range->history_idx + 1u) % 3u);
@@ -249,6 +263,7 @@ static void clear_blocked_states(ObstacleAvoidance *avoidance)
         avoidance->ranges[i].blocked = false;
         avoidance->ranges[i].near_count = 0u;
         avoidance->ranges[i].clear_count = 0u;
+        avoidance->ranges[i].near_mm = 0u;
     }
 }
 
@@ -448,8 +463,12 @@ static AvoidanceCommand check_obstacle(ObstacleAvoidance *avoidance, uint32_t no
         return enter(avoidance, AVOID_FOLLOW, now, left_mm, right_mm);
     }
     const uint16_t front_now = effective_range_mm(&avoidance->ranges[PA6_SONAR_FRONT]);
-    const uint16_t left = min_u16(recent_left, effective_range_mm(&avoidance->ranges[PA6_SONAR_LEFT]));
-    const uint16_t right = min_u16(recent_right, effective_range_mm(&avoidance->ranges[PA6_SONAR_RIGHT]));
+    const uint16_t left = min_u16(
+        min_u16(recent_left, recent_near_mm(&avoidance->ranges[PA6_SONAR_LEFT], now)),
+        effective_range_mm(&avoidance->ranges[PA6_SONAR_LEFT]));
+    const uint16_t right = min_u16(
+        min_u16(recent_right, recent_near_mm(&avoidance->ranges[PA6_SONAR_RIGHT], now)),
+        effective_range_mm(&avoidance->ranges[PA6_SONAR_RIGHT]));
     const bool left_free = left >= FREE_SIDE_MM;
     const bool right_free = right >= FREE_SIDE_MM;
     /* Reversing is forbidden by rule: only hold in brake if both sides lack space. */
@@ -466,13 +485,13 @@ static AvoidanceCommand check_obstacle(ObstacleAvoidance *avoidance, uint32_t no
     if (right_free && !left_free) {
         return enter_turn_out(avoidance, 1, front_now, now, left_mm, right_mm);
     }
-    if (left < SIDE_SLOW_MM && (uint32_t)right > (uint32_t)left + 150u) {
+    if (left < SCAN_SIDE_SKIP_MM && (uint32_t)right > (uint32_t)left + 150u) {
         return enter_turn_out(avoidance, 1, front_now, now, left_mm, right_mm);
     }
-    if (right < SIDE_SLOW_MM && (uint32_t)left > (uint32_t)right + 150u) {
+    if (right < SCAN_SIDE_SKIP_MM && (uint32_t)left > (uint32_t)right + 150u) {
         return enter_turn_out(avoidance, -1, front_now, now, left_mm, right_mm);
     }
-    if (front_now < SCAN_MIN_FRONT_MM || left < SIDE_SLOW_MM || right < SIDE_SLOW_MM) {
+    if (front_now < SCAN_MIN_FRONT_MM || left < SCAN_SIDE_SKIP_MM || right < SCAN_SIDE_SKIP_MM) {
         const uint16_t l_local = left > 500u ? 500u : left;
         const uint16_t r_local = right > 500u ? 500u : right;
         int8_t chosen_side;

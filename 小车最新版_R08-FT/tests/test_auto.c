@@ -128,6 +128,8 @@ static void reset_firmware(void)
     all_black_pending = false;
     all_black_since_ms = drive_started_ms = normal_track_ms = 0;
     left_start_bar = false;
+    finish_pending = false;
+    finish_since_ms = 0;
     count_left = count_right = 0;
     pwm_left = pwm_right = 0;
     uart_output[0] = '\0';
@@ -286,8 +288,8 @@ static void test_slow_probe(void)
 
     advance(1, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_PROBE);
-    assert(pwm_left == (CH1_IS_LEFT ? 80 : 180));
-    assert(pwm_right == (CH1_IS_LEFT ? 180 : 80));
+    assert(pwm_left == (CH1_IS_LEFT ? 110 : 250));
+    assert(pwm_right == (CH1_IS_LEFT ? 250 : 110));
     Telemetry_ReportStatus(Control_Status());
     assert(strcmp(uart_output, "PROBE\r\n") == 0);
 
@@ -309,7 +311,7 @@ static void test_slow_probe(void)
         set_gray(0, 0);
         advance(LOSS_STOP_SAMPLE_DELAY_MS, true);
         assert(run_state == DRIVING && recovery_phase == RECOVERY_PROBE);
-        assert(pwm_left == 180 && pwm_right == 180);
+        assert(pwm_left == 250 && pwm_right == 250);
         set_gray(0, CH4_B);
         advance(SAMPLE_MS, true);
         assert_braking(LINE_LOST);
@@ -326,8 +328,8 @@ static void test_slow_probe(void)
     set_gray(0, 0);
     advance(SAMPLE_MS + LOSS_CONFIRM_SAMPLE_DELAY_MS, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_PROBE);
-    assert(pwm_left == (CH1_IS_LEFT ? 0 : 180));
-    assert(pwm_right == (CH1_IS_LEFT ? 180 : 0));
+    assert(pwm_left == (CH1_IS_LEFT ? 0 : 250));
+    assert(pwm_right == (CH1_IS_LEFT ? 250 : 0));
     count_right = 1 + ENCODER_MAX_COUNTS_PER_MS * ENCODER_WINDOW_MS;
     advance(ENCODER_WINDOW_MS, true);
     assert_braking(ENCODER_RATE);
@@ -342,8 +344,8 @@ static void test_braked_wait(void)
     set_gray(0, 0);
     advance(LOSS_PROBE_SAMPLE_DELAY_MS, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_PROBE);
-    assert(pwm_left == (CH1_IS_LEFT ? 0 : 180));
-    assert(pwm_right == (CH1_IS_LEFT ? 180 : 0));
+    assert(pwm_left == (CH1_IS_LEFT ? 0 : 250));
+    assert(pwm_right == (CH1_IS_LEFT ? 250 : 0));
     advance(SAMPLE_MS, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_WAIT);
     assert(motor_armed && pwm_left == 0 && pwm_right == 0);
@@ -377,16 +379,26 @@ static void test_braked_wait(void)
 static void test_finish_line_all_black(void)
 {
     start_tracking();
-    /* Before FINISH_ARM_AFTER_MS (5 s), 0xFF must not stop the car as finish. */
+    /* Before FINISH_ARM_AFTER_MS (10 s), sustained 0xFF must not stop the car as finish. */
     set_all_black();
-    advance(SAMPLE_MS, true);
+    advance(FINISH_CONFIRM_MS + SAMPLE_MS, true);
     assert(run_state == DRIVING);
     set_centered_line();
     advance(FINISH_ARM_AFTER_MS, true);
     assert(run_state == DRIVING && normal_track_ms >= FINISH_TRACK_HISTORY_MS);
 
-    /* Once armed during normal tracking, 8-ch all-black stops immediately. */
+    /* A brief 0xFF glitch (< FINISH_CONFIRM_MS) resets cleanly when the line returns. */
     set_all_black();
+    advance(FINISH_CONFIRM_MS, true);
+    assert(run_state == DRIVING && finish_pending);
+    set_centered_line();
+    advance(SAMPLE_MS, true);
+    assert(run_state == DRIVING && !finish_pending);
+
+    /* Continuous 8-ch all-black for FINISH_CONFIRM_MS stops as FINISHED. */
+    set_all_black();
+    advance(FINISH_CONFIRM_MS, true);
+    assert(run_state == DRIVING);
     advance(SAMPLE_MS, true);
     assert_braking(FINISHED);
     uart_output[0] = '\0';

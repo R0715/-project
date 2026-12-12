@@ -144,6 +144,8 @@ static void start_tracking(void)
     all_black_pending = false;
     all_black_since_ms = drive_started_ms = normal_track_ms = last_avoid_end_ms = 0u;
     left_start_bar = false;
+    finish_pending = false;
+    finish_since_ms = 0u;
     irq_mask = 0u;
     count_left = count_right = pwm_left = pwm_right = 0;
     simulate_motion = false;
@@ -211,7 +213,7 @@ static void test_sonar_fault_preempts_line_motion(void)
     start_tracking();
     set_gray(0u, 0u);
     advance(LINE_LOSS_CONFIRM_MS + SAMPLE_MS);
-    assert(recovery_phase == RECOVERY_PROBE && pwm_left == 180 && pwm_right == 180);
+    assert(recovery_phase == RECOVERY_PROBE && pwm_left == 250 && pwm_right == 250);
     set_range(PA6_SONAR_RIGHT, PA6_SONAR_FAULT, 0u);
     next_reading(PA6_SONAR_RIGHT);
     assert(run_state == DRIVING && pwm_left == 0 && pwm_right == 0);
@@ -275,23 +277,23 @@ static void start_camera_probe(void)
     advance(20);
     assert(vision.mode == VIS_PASSIVE);
     publish(0, -50, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_STEER && pwm_left == 110 && pwm_right == 180);
+    assert(vision.mode == VIS_STEER && pwm_left == 180 && pwm_right == 250);
 }
 
 static void test_camera_recovery(void)
 {
     start_camera_probe();
     publish(1, 50, VISION_FLAG_LINE_VALID);
-    assert(pwm_left == 180 && pwm_right == 110);
+    assert(pwm_left == 250 && pwm_right == 180);
     publish(2, 127, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_PASSIVE && pwm_left == 180 && pwm_right == 180);
+    assert(vision.mode == VIS_PASSIVE && pwm_left == 250 && pwm_right == 250);
     publish(3, 0, VISION_FLAG_LINE_VALID);
     assert(vision.mode == VIS_PASSIVE);
     publish(4, 0, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_STEER && pwm_left == 180 && pwm_right == 180);
+    assert(vision.mode == VIS_STEER && pwm_left == 250 && pwm_right == 250);
     /* False VISION_FLAG_FINISH_LINE must NEVER freeze the car in VIS_HOLD! */
     publish(5, -50, VISION_FLAG_LINE_VALID | VISION_FLAG_FINISH_LINE);
-    assert(vision.mode == VIS_STEER && pwm_left == 110 && pwm_right == 180);
+    assert(vision.mode == VIS_STEER && pwm_left == 180 && pwm_right == 250);
     center_line();
     advance(SAMPLE_MS);
     assert(recovery_phase == RECOVERY_PROBE);
@@ -300,10 +302,10 @@ static void test_camera_recovery(void)
 
     start_camera_probe();
     advance(250);
-    assert(vision.mode == VIS_PASSIVE && pwm_left == 180 && pwm_right == 180);
+    assert(vision.mode == VIS_PASSIVE && pwm_left == 250 && pwm_right == 250);
     start_camera_probe();
     for (unsigned i = 0; i < 55; ++i) publish(0, -50, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_PASSIVE && pwm_left == 180 && pwm_right == 180);
+    assert(vision.mode == VIS_PASSIVE && pwm_left == 250 && pwm_right == 250);
 
     /* Sharp left corner probe + false fin=1 keeps turning into the corner rather than freezing (0,0). */
     start_tracking();
@@ -312,9 +314,9 @@ static void test_camera_recovery(void)
     assert(corner.direction == CORNER_LEFT && pwm_left == 0 && pwm_right == 280);
     set_gray(0, 0);
     advance(LINE_LOSS_CONFIRM_MS + SAMPLE_MS);
-    assert(recovery_phase == RECOVERY_PROBE && pwm_left == 0 && pwm_right == 180);
+    assert(recovery_phase == RECOVERY_PROBE && pwm_left == 0 && pwm_right == 250);
     publish(10, 0, VISION_FLAG_FINISH_LINE);
-    assert(vision.mode == VIS_PASSIVE && pwm_left == 0 && pwm_right == 180);
+    assert(vision.mode == VIS_PASSIVE && pwm_left == 0 && pwm_right == 250);
 
     start_camera_probe();
     set_range(PA6_SONAR_FRONT, PA6_SONAR_ECHO, 130);
@@ -348,12 +350,14 @@ static void test_finish_line_with_avoidance_guard(void)
     assert(avoidance.phase == AVOID_FOLLOW);
     /* Right after avoidance resume (< FINISH_POST_AVOID_MS), 0xFF must not prematurely stop. */
     all_black_line();
-    advance(SAMPLE_MS);
+    advance(FINISH_CONFIRM_MS + SAMPLE_MS);
     assert(run_state == DRIVING);
     center_line();
     advance(FINISH_ARM_AFTER_MS + FINISH_POST_AVOID_MS);
     assert(run_state == DRIVING && normal_track_ms >= FINISH_TRACK_HISTORY_MS);
     all_black_line();
+    advance(FINISH_CONFIRM_MS);
+    assert(run_state == DRIVING);
     advance(SAMPLE_MS);
     assert(run_state == FINISHED && pwm_left == 0 && pwm_right == 0);
 }
