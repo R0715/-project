@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080" viewBox="0 0 1600 1080" font-family="PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif"><rect width="100%" height="100%" fill="white"/>
+<rect x="51.0" y="37.0" width="78" height="56" rx="17" fill="#095A98" stroke="none" stroke-width="2"/>
+<text x="90" y="74.86" text-anchor="middle" font-weight="600" font-size="29" fill="white">01</text>
+<text x="315.0" y="78.6" text-anchor="middle" font-weight="600" font-size="40" fill="#104F81">循迹与避障总流程</text>
+<text x="1334.0" y="73.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">R08-FT    /    STM32 + RDK X5    /    200 Hz</text>
+<rect x="55.0" y="116.0" width="1490" height="2" rx="0" fill="#DCEAF3" stroke="none" stroke-width="2"/>
+<rect x="485.0" y="148.0" width="630" height="92" rx="21" fill="#CDEAFF" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="187.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">初始化并等待灰度居中</text>
+<text x="800" y="221.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">上电等待 5 秒，黑线持续居中 300 毫秒后启动</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,240.00 800.00,285.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,273.61 800.00,285.00 791.87,273.61"/>
+<rect x="485.0" y="285.0" width="630" height="92" rx="21" fill="#F5FAFE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="324.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">每 5 毫秒更新控制指令</text>
+<text x="800" y="358.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">读取八路灰度、编码器及最近的三路超声波数据</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1115.00,331.00 1319.00,331.00 1322.04,331.16 1324.76,331.64 1327.16,332.44 1329.24,333.56 1331.00,335.00 1332.44,336.76 1333.56,338.84 1334.36,341.24 1334.84,343.96 1335.00,347.00 1335.00,382.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1343.13,370.61 1335.00,382.00 1326.87,370.61"/>
+<rect x="1221.0" y="311.0" width="126.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="1284" y="338.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">超声异常</text>
+<rect x="1135.0" y="382.0" width="400" height="92" rx="21" fill="#F2F5F7" stroke="#C6D4DC" stroke-width="2"/>
+<text x="1335" y="421.52" text-anchor="middle" font-weight="600" font-size="28" fill="#416782">先制动，等测距恢复</text>
+<text x="1335" y="455.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">连续异常 1.5 秒则停车</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="485.00,331.00 286.00,331.00 282.96,331.16 280.24,331.64 277.84,332.44 275.76,333.56 274.00,335.00 272.56,336.76 271.44,338.84 270.64,341.24 270.16,343.96 270.00,347.00 270.00,382.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="278.13,370.61 270.00,382.00 261.87,370.61"/>
+<rect x="276.0" y="311.0" width="82.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="317" y="338.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">故障</text>
+<rect x="75.0" y="382.0" width="390" height="92" rx="21" fill="#F2F5F7" stroke="#C6D4DC" stroke-width="2"/>
+<text x="270" y="421.52" text-anchor="middle" font-weight="600" font-size="28" fill="#416782">停止电机输出</text>
+<text x="270" y="455.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">控制超时或编码器异常</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,377.00 800.00,429.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,417.61 800.00,429.00 791.87,417.61"/>
+<rect x="573.0" y="429.0" width="454" height="68" rx="21" fill="#F5FAFE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="472.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">超声波是否接管？</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,497.00 800.00,515.00 799.84,518.04 799.36,520.76 798.56,523.16 797.44,525.24 796.00,527.00 794.24,528.44 792.16,529.56 789.76,530.36 787.04,530.84 784.00,531.00 436.00,531.00 432.96,531.16 430.24,531.64 427.84,532.44 425.76,533.56 424.00,535.00 422.56,536.76 421.44,538.84 420.64,541.24 420.16,543.96 420.00,547.00 420.00,613.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="428.13,601.61 420.00,613.00 411.87,601.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,497.00 800.00,515.00 800.16,518.04 800.64,520.76 801.44,523.16 802.56,525.24 804.00,527.00 805.76,528.44 807.84,529.56 810.24,530.36 812.96,530.84 816.00,531.00 1319.00,531.00 1322.04,531.16 1324.76,531.64 1327.16,532.44 1329.24,533.56 1331.00,535.00 1332.44,536.76 1333.56,538.84 1334.36,541.24 1334.84,543.96 1335.00,547.00 1335.00,613.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1343.13,601.61 1335.00,613.00 1326.87,601.61"/>
+<rect x="324.0" y="552.0" width="192.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="420" y="579.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">否，按灰度判断</text>
+<rect x="1250.0" y="552.0" width="170.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="1335" y="579.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">是，优先避障</text>
+<rect x="145.0" y="613.0" width="550" height="68" rx="21" fill="#F5FAFE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="420" y="656.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">识别黑线形态</text>
+<rect x="1135.0" y="613.0" width="400" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="1335" y="652.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">刹停复测，选择绕行侧</text>
+<text x="1335" y="686.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">绕行与回线详见图 03、04</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="420.00,681.00 420.00,698.00 419.84,701.04 419.36,703.76 418.56,706.16 417.44,708.24 416.00,710.00 414.24,711.44 412.16,712.56 409.76,713.36 407.04,713.84 404.00,714.00 222.00,714.00 218.96,714.16 216.24,714.64 213.84,715.44 211.76,716.56 210.00,718.00 208.56,719.76 207.44,721.84 206.64,724.24 206.16,726.96 206.00,730.00 206.00,796.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="214.13,784.61 206.00,796.00 197.87,784.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="420.00,681.00 420.00,698.00 420.16,701.04 420.64,703.76 421.44,706.16 422.56,708.24 424.00,710.00 425.76,711.44 427.84,712.56 430.24,713.36 432.96,713.84 436.00,714.00 579.00,714.00 582.04,714.16 584.76,714.64 587.16,715.44 589.24,716.56 591.00,718.00 592.44,719.76 593.56,721.84 594.36,724.24 594.84,726.96 595.00,730.00 595.00,796.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="603.13,784.61 595.00,796.00 586.87,784.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="420.00,681.00 420.00,698.00 420.16,701.04 420.64,703.76 421.44,706.16 422.56,708.24 424.00,710.00 425.76,711.44 427.84,712.56 430.24,713.36 432.96,713.84 436.00,714.00 960.00,714.00 963.04,714.16 965.76,714.64 968.16,715.44 970.24,716.56 972.00,718.00 973.44,719.76 974.56,721.84 975.36,724.24 975.84,726.96 976.00,730.00 976.00,796.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="984.13,784.61 976.00,796.00 967.87,784.61"/>
+<rect x="121.0" y="735.0" width="170.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="206" y="762.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">正常线或急弯</text>
+<rect x="532.0" y="735.0" width="126.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="595" y="762.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">持续全白</text>
+<rect x="902.0" y="735.0" width="148.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="976" y="762.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">灰度有歧义</text>
+<rect x="30.0" y="796.0" width="352" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="206" y="835.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">灰度循迹</text>
+<text x="206" y="869.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">PD 差速或急弯内轮制动</text>
+<rect x="420.0" y="796.0" width="350" height="92" rx="21" fill="#CDEAFF" stroke="#B5D1E4" stroke-width="2"/>
+<text x="595" y="835.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">低速寻线</text>
+<text x="595" y="869.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">视觉保底详见图 02</text>
+<rect x="811.0" y="796.0" width="330" height="92" rx="21" fill="#F2F5F7" stroke="#C6D4DC" stroke-width="2"/>
+<text x="976" y="835.52" text-anchor="middle" font-weight="600" font-size="28" fill="#416782">忽略短暂歧义</text>
+<text x="976" y="869.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">连续 600 毫秒则停车</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1335.00,705.00 1335.00,796.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1343.13,784.61 1335.00,796.00 1326.87,784.61"/>
+<rect x="1164.0" y="796.0" width="342" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="1335" y="835.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">回线后恢复循迹</text>
+<text x="1335" y="869.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">交接初期限速</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="206.00,888.00 206.00,902.50 206.15,905.26 206.58,907.72 207.30,909.89 208.32,911.78 209.62,913.38 211.22,914.68 213.11,915.69 215.28,916.42 217.75,916.86 220.50,917.00 800.00,917.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="595.00,888.00 595.00,902.50 595.15,905.26 595.58,907.72 596.30,909.89 597.32,911.78 598.62,913.38 600.22,914.68 602.11,915.69 604.28,916.42 606.75,916.86 609.50,917.00 800.00,917.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="976.00,888.00 976.00,902.50 975.86,905.26 975.42,907.72 974.69,909.89 973.68,911.78 972.38,913.38 970.78,914.68 968.89,915.69 966.72,916.42 964.25,916.86 961.50,917.00 800.00,917.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1335.00,888.00 1335.00,902.50 1334.86,905.26 1334.42,907.72 1333.69,909.89 1332.68,911.78 1331.38,913.38 1329.78,914.68 1327.89,915.69 1325.72,916.42 1323.25,916.86 1320.50,917.00 800.00,917.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,917.00 800.00,935.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,923.61 800.00,935.00 791.87,923.61"/>
+<rect x="463.0" y="935.0" width="674" height="48" rx="22" fill="#F5FAFE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="967.16" text-anchor="middle" font-weight="600" font-size="24" fill="#104F81">运行中持续更新电机输出，进入下一控制周期</text>
+<rect x="55.0" y="1000.0" width="1490" height="2" rx="0" fill="#DCEAF3" stroke="none" stroke-width="2"/>
+<text x="800" y="1043.48" text-anchor="middle" font-weight="400" font-size="22" fill="#416782">RDK 独立处理图像。灰度正常时由 STM32 循迹，视觉只在确认丢线后的寻线阶段参与转向。</text>
+</svg>

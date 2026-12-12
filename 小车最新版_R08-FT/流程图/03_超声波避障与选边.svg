@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080" viewBox="0 0 1600 1080" font-family="PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif"><rect width="100%" height="100%" fill="white"/>
+<rect x="51.0" y="37.0" width="78" height="56" rx="17" fill="#095A98" stroke="none" stroke-width="2"/>
+<text x="90" y="74.86" text-anchor="middle" font-weight="600" font-size="29" fill="white">03</text>
+<text x="315.0" y="78.6" text-anchor="middle" font-weight="600" font-size="40" fill="#104F81">超声波避障与选边</text>
+<text x="1349.0" y="73.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">三路超声波    /    编码器    /    八路灰度</text>
+<rect x="55.0" y="116.0" width="1490" height="2" rx="0" fill="#DCEAF3" stroke="none" stroke-width="2"/>
+<rect x="440.0" y="145.0" width="720" height="92" rx="21" fill="#CDEAFF" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="184.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">持续检查左、前、右三路距离</text>
+<text x="800" y="218.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">前方或侧面接近障碍时先限速，按距离和连续读数触发制动</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,237.00 800.00,288.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,276.61 800.00,288.00 791.87,276.61"/>
+<rect x="482.0" y="288.0" width="636" height="92" rx="21" fill="#F5FAFE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="327.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">刹停后等待至少 120 毫秒</text>
+<text x="800" y="361.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">收到停车后的新测距，再确认障碍和左右空间</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,380.00 800.00,398.00 799.84,401.04 799.36,403.76 798.56,406.16 797.44,408.24 796.00,410.00 794.24,411.44 792.16,412.56 789.76,413.36 787.04,413.84 784.00,414.00 286.00,414.00 282.96,414.16 280.24,414.64 277.84,415.44 275.76,416.56 274.00,418.00 272.56,419.76 271.44,421.84 270.64,424.24 270.16,426.96 270.00,430.00 270.00,495.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="278.13,483.61 270.00,495.00 261.87,483.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,380.00 800.00,495.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,483.61 800.00,495.00 791.87,483.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,380.00 800.00,398.00 800.16,401.04 800.64,403.76 801.44,406.16 802.56,408.24 804.00,410.00 805.76,411.44 807.84,412.56 810.24,413.36 812.96,413.84 816.00,414.00 1314.00,414.00 1317.04,414.16 1319.76,414.64 1322.16,415.44 1324.24,416.56 1326.00,418.00 1327.44,419.76 1328.56,421.84 1329.36,424.24 1329.84,426.96 1330.00,430.00 1330.00,495.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1338.13,483.61 1330.00,495.00 1321.87,483.61"/>
+<rect x="196.0" y="434.5" width="148.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="270" y="461.98" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">障碍已消失</text>
+<rect x="737.0" y="434.5" width="126.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="800" y="461.98" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">障碍仍在</text>
+<rect x="1256.0" y="434.5" width="148.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="1330" y="461.98" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">两侧均不足</text>
+<rect x="58.0" y="495.0" width="424" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="270" y="534.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">解除避障</text>
+<text x="270" y="568.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">恢复灰度控制</text>
+<rect x="544.0" y="495.0" width="512" height="92" rx="21" fill="#F5FAFE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="534.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">比较左右可通行空间</text>
+<text x="800" y="568.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">侧向距离至少 250 毫米才列为候选</text>
+<rect x="1118.0" y="495.0" width="424" height="92" rx="21" fill="#F2F5F7" stroke="#C6D4DC" stroke-width="2"/>
+<text x="1330" y="534.52" text-anchor="middle" font-weight="600" font-size="28" fill="#416782">保持制动并复测</text>
+<text x="1330" y="568.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">检查达到 2.1 秒仍无解则停车</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,587.00 800.00,614.00 799.84,617.04 799.36,619.76 798.56,622.16 797.44,624.24 796.00,626.00 794.24,627.44 792.16,628.56 789.76,629.36 787.04,629.84 784.00,630.00 286.00,630.00 282.96,630.16 280.24,630.64 277.84,631.44 275.76,632.56 274.00,634.00 272.56,635.76 271.44,637.84 270.64,640.24 270.16,642.96 270.00,646.00 270.00,716.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="278.13,704.61 270.00,716.00 261.87,704.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,587.00 800.00,716.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,704.61 800.00,716.00 791.87,704.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,587.00 800.00,614.00 800.16,617.04 800.64,619.76 801.44,622.16 802.56,624.24 804.00,626.00 805.76,627.44 807.84,628.56 810.24,629.36 812.96,629.84 816.00,630.00 1314.00,630.00 1317.04,630.16 1319.76,630.64 1322.16,631.44 1324.24,632.56 1326.00,634.00 1327.44,635.76 1328.56,637.84 1329.36,640.24 1329.84,642.96 1330.00,646.00 1330.00,716.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1338.13,704.61 1330.00,716.00 1321.87,704.61"/>
+<rect x="185.0" y="653.0" width="170.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="270" y="680.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">仅一侧可通行</text>
+<rect x="693.0" y="653.0" width="214.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="800" y="680.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">距离近或侧向受限</text>
+<rect x="1245.0" y="653.0" width="170.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="1330" y="680.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">空间允许扫描</text>
+<rect x="55.0" y="716.0" width="430" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="270" y="755.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">选择可通行侧</text>
+<text x="270" y="789.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">左侧受阻就右绕，右侧受阻就左绕</text>
+<rect x="565.0" y="716.0" width="470" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="755.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">直接比较两侧余量</text>
+<text x="800" y="789.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">距离相近时参考近期弯向和灰度偏差</text>
+<rect x="1109.0" y="716.0" width="442" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="1330" y="755.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">左右各转约 30° 后回正</text>
+<text x="1330" y="789.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">比较探测距离、灰度提示及弯向</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="270.00,808.00 270.00,831.00 270.16,834.04 270.64,836.76 271.44,839.16 272.56,841.24 274.00,843.00 275.76,844.44 277.84,845.56 280.24,846.36 282.96,846.84 286.00,847.00 800.00,847.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,808.00 800.00,847.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1330.00,808.00 1330.00,831.00 1329.84,834.04 1329.36,836.76 1328.56,839.16 1327.44,841.24 1326.00,843.00 1324.24,844.44 1322.16,845.56 1319.76,846.36 1317.04,846.84 1314.00,847.00 800.00,847.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,847.00 800.00,881.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,869.61 800.00,881.00 791.87,869.61"/>
+<rect x="444.0" y="881.0" width="712" height="92" rx="21" fill="#CDEAFF" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="920.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">确定绕行方向，进入绕障轨迹</text>
+<text x="800" y="954.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">记录左绕或右绕，供绕行和回线对齐使用  ·  见图 04</text>
+<rect x="55.0" y="1000.0" width="1490" height="2" rx="0" fill="#DCEAF3" stroke="none" stroke-width="2"/>
+<text x="800" y="1043.48" text-anchor="middle" font-weight="400" font-size="22" fill="#416782">扫描回正后再次核对两侧距离。弯向是选边依据之一，当前版本不会强制沿弯道内侧绕行。</text>
+</svg>

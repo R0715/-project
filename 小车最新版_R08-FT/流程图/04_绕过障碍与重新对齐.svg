@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080" viewBox="0 0 1600 1080" font-family="PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif"><rect width="100%" height="100%" fill="white"/>
+<rect x="51.0" y="37.0" width="78" height="56" rx="17" fill="#095A98" stroke="none" stroke-width="2"/>
+<text x="90" y="74.86" text-anchor="middle" font-weight="600" font-size="29" fill="white">04</text>
+<text x="335.0" y="78.6" text-anchor="middle" font-weight="600" font-size="40" fill="#104F81">绕过障碍与重新对齐</text>
+<text x="1344.0" y="73.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">避障接管期间    /    超声波与编码器控制</text>
+<rect x="55.0" y="116.0" width="1490" height="2" rx="0" fill="#DCEAF3" stroke="none" stroke-width="2"/>
+<rect x="61.0" y="145.0" width="434" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="278" y="184.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">向选定侧转出</text>
+<text x="278" y="218.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">按正前距离调整初始转角</text>
+<rect x="583.0" y="145.0" width="434" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="184.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">低速驶离原线</text>
+<text x="800" y="218.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">根据前方与侧方距离修正航向</text>
+<rect x="1105.0" y="145.0" width="434" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="1322" y="184.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">沿弧线绕过障碍</text>
+<text x="1322" y="218.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">净空足够后向赛道内侧回转</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="495.00,191.00 583.00,191.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="571.61,182.87 583.00,191.00 571.61,199.13"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1017.00,191.00 1105.00,191.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1093.61,182.87 1105.00,191.00 1093.61,199.13"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1322.00,237.00 1322.00,252.50 1321.85,255.45 1321.38,258.08 1320.61,260.40 1319.52,262.42 1318.12,264.12 1316.42,265.52 1314.40,266.61 1312.08,267.38 1309.45,267.85 1306.50,268.00 816.00,268.00 812.96,268.16 810.24,268.64 807.84,269.44 805.76,270.56 804.00,272.00 802.56,273.76 801.44,275.84 800.64,278.24 800.16,280.96 800.00,284.00 800.00,308.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,296.61 800.00,308.00 791.87,296.61"/>
+<rect x="465.0" y="308.0" width="670" height="92" rx="21" fill="#CDEAFF" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="347.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">进入可回线区域，低速寻找黑线</text>
+<text x="800" y="381.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">结合灰度分布和两轮累计里程差，判断是否对齐</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,400.00 800.00,424.00 799.84,427.04 799.36,429.76 798.56,432.16 797.44,434.24 796.00,436.00 794.24,437.44 792.16,438.56 789.76,439.36 787.04,439.84 784.00,440.00 286.00,440.00 282.96,440.16 280.24,440.64 277.84,441.44 275.76,442.56 274.00,444.00 272.56,445.76 271.44,447.84 270.64,450.24 270.16,452.96 270.00,456.00 270.00,527.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="278.13,515.61 270.00,527.00 261.87,515.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,400.00 800.00,527.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,515.61 800.00,527.00 791.87,515.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,400.00 800.00,424.00 800.16,427.04 800.64,429.76 801.44,432.16 802.56,434.24 804.00,436.00 805.76,437.44 807.84,438.56 810.24,439.36 812.96,439.84 816.00,440.00 1314.00,440.00 1317.04,440.16 1319.76,440.64 1322.16,441.44 1324.24,442.56 1326.00,444.00 1327.44,445.76 1328.56,447.84 1329.36,450.24 1329.84,452.96 1330.00,456.00 1330.00,527.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1338.13,515.61 1330.00,527.00 1321.87,515.61"/>
+<rect x="174.0" y="463.5" width="192.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="270" y="490.98" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">全白或八路全黑</text>
+<rect x="682.0" y="463.5" width="236.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="800" y="490.98" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">部分压线，尚未对齐</text>
+<rect x="1234.0" y="463.5" width="192.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="1330" y="490.98" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">居中且航向接近</text>
+<rect x="56.0" y="527.0" width="428" height="92" rx="21" fill="#F5FAFE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="270" y="566.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">继续沿弧线搜索</text>
+<text x="270" y="600.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">全黑不单独判定为接触赛道</text>
+<rect x="565.0" y="527.0" width="470" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="566.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">连续接触后进入对齐</text>
+<text x="800" y="600.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">低速前移，再按需要旋转车身</text>
+<rect x="1116.0" y="527.0" width="428" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="1330" y="566.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">连续确认 3 帧</text>
+<text x="1330" y="600.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">满足快速回线条件即可交接</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="270.00,619.00 270.00,704.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="278.13,692.61 270.00,704.00 261.87,692.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,619.00 800.00,704.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,692.61 800.00,704.00 791.87,692.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1330.00,619.00 1330.00,704.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1338.13,692.61 1330.00,704.00 1321.87,692.61"/>
+<rect x="56.0" y="704.0" width="428" height="92" rx="21" fill="#F2F5F7" stroke="#C6D4DC" stroke-width="2"/>
+<text x="270" y="743.52" text-anchor="middle" font-weight="600" font-size="28" fill="#416782">继续检查距离与时间</text>
+<text x="270" y="777.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">回线超过 900 毫米或超时则停车</text>
+<rect x="565.0" y="704.0" width="470" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="743.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">优先向绕行侧旋转</text>
+<text x="800" y="777.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">左绕先左转，右绕先右转，再反扫</text>
+<rect x="1116.0" y="704.0" width="428" height="92" rx="21" fill="#CDEAFF" stroke="#B5D1E4" stroke-width="2"/>
+<text x="1330" y="743.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">交还灰度控制</text>
+<text x="1330" y="777.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">清除旧偏差，重新计算轮速</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1035.00,750.00 1116.00,750.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1104.61,741.87 1116.00,750.00 1104.61,758.13"/>
+<text x="1075" y="727.14" text-anchor="middle" font-weight="600" font-size="21" fill="#416782">对齐</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,796.00 800.00,873.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,861.61 800.00,873.00 791.87,861.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1330.00,796.00 1330.00,873.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1338.13,861.61 1330.00,873.00 1321.87,861.61"/>
+<rect x="565.0" y="873.0" width="470" height="92" rx="21" fill="#F2F5F7" stroke="#C6D4DC" stroke-width="2"/>
+<text x="800" y="912.52" text-anchor="middle" font-weight="600" font-size="28" fill="#416782">仍未对齐则停车</text>
+<text x="800" y="946.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">对齐超时或达到转角上限</text>
+<rect x="1116.0" y="873.0" width="428" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="1330" y="912.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">低速恢复正常循迹</text>
+<text x="1330" y="946.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">短时抑制原障碍侧重复触发</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="56.00,750.00 41.00,750.00 38.15,749.85 35.60,749.40 33.35,748.65 31.40,747.60 29.75,746.25 28.40,744.60 27.35,742.65 26.60,740.40 26.15,737.85 26.00,735.00 26.00,370.00 26.16,366.96 26.64,364.24 27.44,361.84 28.56,359.76 30.00,358.00 31.76,356.56 33.84,355.44 36.24,354.64 38.96,354.16 42.00,354.00 465.00,354.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="453.61,345.87 465.00,354.00 453.61,362.13"/>
+<rect x="143.0" y="334.0" width="214.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="250" y="361.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">未超限，继续搜索</text>
+<rect x="55.0" y="1000.0" width="1490" height="2" rx="0" fill="#DCEAF3" stroke="none" stroke-width="2"/>
+<text x="800" y="1043.48" text-anchor="middle" font-weight="400" font-size="22" fill="#416782">全黑可能来自横向压线或深色地面。对齐阶段若持续大面积黑色，最多重试 2 次，近距离保护仍有效。</text>
+</svg>

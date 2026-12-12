@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080" viewBox="0 0 1600 1080" font-family="PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif"><rect width="100%" height="100%" fill="white"/>
+<rect x="51.0" y="37.0" width="78" height="56" rx="17" fill="#095A98" stroke="none" stroke-width="2"/>
+<text x="90" y="74.86" text-anchor="middle" font-weight="600" font-size="29" fill="white">02</text>
+<text x="335.0" y="78.6" text-anchor="middle" font-weight="600" font-size="40" fill="#104F81">灰度丢线与视觉保底</text>
+<text x="1343.5" y="73.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">RDK X5    /    USART2    /    115200  8N1</text>
+<rect x="55.0" y="116.0" width="1490" height="2" rx="0" fill="#DCEAF3" stroke="none" stroke-width="2"/>
+<rect x="77.0" y="146.0" width="590" height="92" rx="21" fill="#F5FAFE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="372" y="185.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">RDK 从相机画面提取黑线</text>
+<text x="372" y="219.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">抑制文字干扰，计算黑线相对画面中心的偏移</text>
+<rect x="933.0" y="146.0" width="590" height="92" rx="21" fill="#F5FAFE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="1228" y="185.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">STM32 确认灰度丢线</text>
+<text x="1228" y="219.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">八路持续全白 40 毫秒，启动 3 秒低速寻线</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="372.00,238.00 372.00,285.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="380.13,273.61 372.00,285.00 363.87,273.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1228.00,238.00 1228.00,285.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1236.13,273.61 1228.00,285.00 1219.87,273.61"/>
+<rect x="77.0" y="285.0" width="590" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="372" y="324.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">串口发送 8 字节引导帧</text>
+<text x="372" y="358.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">包含偏移量、有效标志、速度建议、序号及校验</text>
+<rect x="933.0" y="285.0" width="590" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="1228" y="324.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">每周期先检查灰度是否恢复</text>
+<text x="1228" y="358.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">连续 2 次出现可用灰度读数，立即交还控制权</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="372.00,377.00 372.00,392.50 372.15,395.44 372.62,398.08 373.39,400.40 374.48,402.42 375.88,404.12 377.58,405.52 379.60,406.61 381.92,407.38 384.56,407.85 387.50,408.00 800.00,408.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1228.00,377.00 1228.00,392.50 1227.85,395.44 1227.38,398.08 1226.61,400.40 1225.52,402.42 1224.12,404.12 1222.42,405.52 1220.40,406.61 1218.08,407.38 1215.45,407.85 1212.50,408.00 800.00,408.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,408.00 800.00,438.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,426.61 800.00,438.00 791.87,426.61"/>
+<rect x="415.0" y="438.0" width="770" height="92" rx="21" fill="#CDEAFF" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="477.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">仍在寻线时，检查最新视觉数据</text>
+<text x="800" y="511.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">丢线后收到两帧有效新序号，帧龄不超过 250 毫秒</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,530.00 800.00,549.00 799.84,552.04 799.36,554.76 798.56,557.16 797.44,559.24 796.00,561.00 794.24,562.44 792.16,563.56 789.76,564.36 787.04,564.84 784.00,565.00 296.00,565.00 292.96,565.16 290.24,565.64 287.84,566.44 285.76,567.56 284.00,569.00 282.56,570.76 281.44,572.84 280.64,575.24 280.16,577.96 280.00,581.00 280.00,653.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="288.13,641.61 280.00,653.00 271.87,641.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,530.00 800.00,653.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,641.61 800.00,653.00 791.87,641.61"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,530.00 800.00,549.00 800.16,552.04 800.64,554.76 801.44,557.16 802.56,559.24 804.00,561.00 805.76,562.44 807.84,563.56 810.24,564.36 812.96,564.84 816.00,565.00 1304.00,565.00 1307.04,565.16 1309.76,565.64 1312.16,566.44 1314.24,567.56 1316.00,569.00 1317.44,570.76 1318.56,572.84 1319.36,575.24 1319.84,577.96 1320.00,581.00 1320.00,653.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1328.13,641.61 1320.00,653.00 1311.87,641.61"/>
+<rect x="195.0" y="589.0" width="170.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="280" y="616.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">尚无可靠视觉</text>
+<rect x="737.0" y="589.0" width="126.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="800" y="616.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">视觉有效</text>
+<rect x="1246.0" y="589.0" width="148.0" height="40" rx="19" fill="#FFFFFF" stroke="#C7DDE9" stroke-width="2"/>
+<text x="1320" y="616.48" text-anchor="middle" font-weight="600" font-size="22" fill="#095A98">接管后失效</text>
+<rect x="62.0" y="653.0" width="436" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="280" y="692.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">沿用原低速寻线</text>
+<text x="280" y="726.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">按丢线前的轮速比例减速</text>
+<rect x="568.0" y="653.0" width="464" height="92" rx="21" fill="#CDEAFF" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="692.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">按画面偏移调整轮速</text>
+<text x="800" y="726.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">线偏左就减慢左轮，偏右则减慢右轮</text>
+<rect x="1102.0" y="653.0" width="436" height="92" rx="21" fill="#F2F5F7" stroke="#C6D4DC" stroke-width="2"/>
+<text x="1320" y="692.52" text-anchor="middle" font-weight="600" font-size="28" fill="#416782">制动并等待新数据</text>
+<text x="1320" y="726.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">超时或黑线无效时清除旧转向</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="280.00,745.00 280.00,768.00 280.16,771.04 280.64,773.76 281.44,776.16 282.56,778.24 284.00,780.00 285.76,781.44 287.84,782.56 290.24,783.36 292.96,783.84 296.00,784.00 800.00,784.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,745.00 800.00,784.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1320.00,745.00 1320.00,768.00 1319.84,771.04 1319.36,773.76 1318.56,776.16 1317.44,778.24 1316.00,780.00 1314.24,781.44 1312.16,782.56 1309.76,783.36 1307.04,783.84 1304.00,784.00 800.00,784.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="800.00,784.00 800.00,820.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="808.13,808.61 800.00,820.00 791.87,808.61"/>
+<rect x="518.0" y="820.0" width="564" height="92" rx="21" fill="#F5FAFE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="800" y="859.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">3 秒内仍未找回灰度线</text>
+<text x="800" y="893.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">结束移动，制动等线 3 秒</text>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="518.00,866.00 431.00,866.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="442.39,874.13 431.00,866.00 442.39,857.87"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1082.00,866.00 1169.00,866.00"/>
+<polyline fill="none" stroke="#889EAF" stroke-width="2.5" stroke-linejoin="round" points="1157.61,857.87 1169.00,866.00 1157.61,874.13"/>
+<rect x="71.0" y="820.0" width="360" height="92" rx="21" fill="#E4F3FE" stroke="#B5D1E4" stroke-width="2"/>
+<text x="251" y="859.52" text-anchor="middle" font-weight="600" font-size="28" fill="#095A98">恢复灰度循迹</text>
+<text x="251" y="893.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">等线期间重新确认黑线</text>
+<rect x="1169.0" y="820.0" width="360" height="92" rx="21" fill="#F2F5F7" stroke="#C6D4DC" stroke-width="2"/>
+<text x="1349" y="859.52" text-anchor="middle" font-weight="600" font-size="28" fill="#416782">丢线停车</text>
+<text x="1349" y="893.14" text-anchor="middle" font-weight="400" font-size="21" fill="#416782">等线期满仍未恢复</text>
+<text x="475" y="844.14" text-anchor="middle" font-weight="600" font-size="21" fill="#416782">找回</text>
+<text x="1125" y="844.14" text-anchor="middle" font-weight="600" font-size="21" fill="#416782">超时</text>
+<text x="800" y="970.48" text-anchor="middle" font-weight="400" font-size="22" fill="#416782">寻线轮速上限 18% PWM，视觉建议可进一步限速。遇到障碍时，超声波优先接管。</text>
+<rect x="55.0" y="1000.0" width="1490" height="2" rx="0" fill="#DCEAF3" stroke="none" stroke-width="2"/>
+<text x="800" y="1043.48" text-anchor="middle" font-weight="400" font-size="22" fill="#416782">终点标志或零速建议会暂停寻线。制动等线阶段只允许灰度恢复行驶，视觉不能延长寻线时间。</text>
+</svg>
