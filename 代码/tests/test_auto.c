@@ -55,14 +55,25 @@ void DebugUart_Write(const char *message)
     strcat(uart_output, message);
 }
 void DebugUart_Number(int32_t number) { (void)number; }
+void DebugUart_SetMirror(void (*put_char)(char c), void (*poll_tx)(void), bool (*tx_busy)(void))
+{
+    (void)put_char;
+    (void)poll_tx;
+    (void)tx_busy;
+}
+static bool fake_vis_fresh;
+static VisionSnapshot fake_vis_snap;
 void VisionUart_Init(uint32_t baud_rate) { (void)baud_rate; }
-void VisionUart_GetSnapshot(VisionSnapshot *out) { memset(out, 0, sizeof *out); }
+void VisionUart_PutChar(char c) { (void)c; }
+void VisionUart_PollTx(void) {}
+bool VisionUart_TxBusy(void) { return false; }
+void VisionUart_GetSnapshot(VisionSnapshot *out) { *out = fake_vis_snap; }
 bool VisionUart_IsFresh(const VisionSnapshot *snap, uint32_t now_ms, uint32_t timeout_ms)
 {
     (void)snap;
     (void)now_ms;
     (void)timeout_ms;
-    return false;
+    return fake_vis_fresh;
 }
 
 static void set_gray(uint16_t black_a, uint16_t black_b)
@@ -113,6 +124,8 @@ static void reset_firmware(void)
     count_left = count_right = 0;
     pwm_left = pwm_right = 0;
     uart_output[0] = '\0';
+    fake_vis_fresh = false;
+    memset(&fake_vis_snap, 0, sizeof fake_vis_snap);
     Motor_Init();
     configure_line_follow();
 }
@@ -352,6 +365,53 @@ static void test_braked_wait(void)
     assert_braking(LINE_LOST);
 }
 
+static void test_vision_rescue_only_before_line_lost(void)
+{
+    start_tracking();
+    fake_vis_fresh = true;
+    fake_vis_snap.latest.flags = VISION_FLAG_LINE_VALID;
+    fake_vis_snap.latest.line_offset = 80;
+
+    set_gray(0, 0);
+    bool saw_probe = false;
+    bool saw_wait = false;
+    for (unsigned step_ms = 0; step_ms < 8000u && recovery_phase != RECOVERY_VISION_RESCUE; step_ms += SAMPLE_MS) {
+        advance(SAMPLE_MS, true);
+        assert(run_state == DRIVING);
+        if (recovery_phase == RECOVERY_PROBE) {
+            saw_probe = true;
+            /* Normal PROBE must ignore vision and keep pure grayscale straight inertia. */
+            assert(pwm_left == 180 && pwm_right == 180);
+        } else if (recovery_phase == RECOVERY_WAIT) {
+            saw_wait = true;
+            assert(pwm_left == 0 && pwm_right == 0);
+        }
+    }
+    if (LINE_LOSS_PROBE_MS != 0) {
+        assert(saw_probe);
+    }
+    if (LINE_LOSS_WAIT_MS != 0) {
+        assert(saw_wait);
+    }
+    assert(run_state == DRIVING && recovery_phase == RECOVERY_VISION_RESCUE);
+    assert(pwm_left == 260 && pwm_right == 40);
+    report_status(run_state);
+    assert(strcmp(uart_output, "VISION_RESCUE\r\n") == 0);
+
+    set_gray(0, CH4_B);
+    advance(SAMPLE_MS * REACQUIRE_SAMPLES, true);
+    assert(run_state == DRIVING && recovery_phase == RECOVERY_IDLE && !white_pending);
+
+    /* Second line loss when vision still never hits black tape must time out cleanly to LINE_LOST. */
+    set_gray(0, 0);
+    for (unsigned step_ms = 0; step_ms < 8000u && recovery_phase != RECOVERY_VISION_RESCUE; step_ms += SAMPLE_MS) {
+        advance(SAMPLE_MS, true);
+    }
+    assert(run_state == DRIVING && recovery_phase == RECOVERY_VISION_RESCUE);
+    advance(VISION_RESCUE_MS, true);
+    assert_braking(LINE_LOST);
+}
+
 int main(void)
 {
     reset_firmware();
@@ -416,6 +476,7 @@ int main(void)
     if (LINE_LOSS_WAIT_MS != 0) {
         test_braked_wait();
     }
+    test_vision_rescue_only_before_line_lost();
 
     start_tracking();
     set_ch1_corner();

@@ -2,9 +2,14 @@
 #include "stm32f1xx.h"
 #include "sys_tick.h"
 
+enum { VISION_TX_RING_SIZE = 256u };
+
 static uint8_t rx_buf[VISION_UART_FRAME_LEN];
 static uint8_t rx_idx;
 static volatile VisionSnapshot g_snap;
+static char tx_ring[VISION_TX_RING_SIZE];
+static uint16_t tx_head;
+static uint16_t tx_tail;
 
 static void feed_byte(uint8_t byte, uint32_t now_ms)
 {
@@ -61,6 +66,8 @@ static void feed_byte(uint8_t byte, uint32_t now_ms)
 void VisionUart_Init(uint32_t baud_rate)
 {
     rx_idx = 0u;
+    tx_head = 0u;
+    tx_tail = 0u;
     g_snap.last_rx_ms = 0u;
     g_snap.rx_frames = 0u;
     g_snap.bad_checksums = 0u;
@@ -119,4 +126,27 @@ bool VisionUart_IsFresh(const VisionSnapshot *snap, uint32_t now_ms, uint32_t ti
         return false;
     }
     return (uint32_t)(now_ms - snap->last_rx_ms) <= timeout_ms;
+}
+
+void VisionUart_PollTx(void)
+{
+    if (tx_tail != tx_head && (USART2->SR & USART_SR_TXE) != 0u) {
+        USART2->DR = (uint8_t)tx_ring[tx_tail];
+        tx_tail = (uint16_t)((tx_tail + 1u) % VISION_TX_RING_SIZE);
+    }
+}
+
+bool VisionUart_TxBusy(void)
+{
+    return tx_tail != tx_head;
+}
+
+void VisionUart_PutChar(char c)
+{
+    const uint16_t next = (uint16_t)((tx_head + 1u) % VISION_TX_RING_SIZE);
+    if (next != tx_tail) {
+        tx_ring[tx_head] = c;
+        tx_head = next;
+    }
+    VisionUart_PollTx();
 }

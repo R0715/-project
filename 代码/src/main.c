@@ -100,6 +100,11 @@ enum {
     CURVE_MIN_BASE_PERCENT = 20,
     CORNER_OUTER_PERCENT = 28,
     PROBE_PWM_PERCENT = 18,
+    VISION_RESCUE_BASE_PERCENT = 17,
+    VISION_RESCUE_DIFF_PERCENT = 17,
+    VISION_RESCUE_MAX_PERCENT = 26,
+    VISION_RESCUE_MS = 2500,
+    VISION_RESCUE_BLIND_MS = 450,
     REACQUIRE_SAMPLES = 2,
     SAMPLE_MS = LINE_SAMPLE_MS,
     /* Keep 20 ms between the first and last confirming sample. */
@@ -122,6 +127,7 @@ static const float corner_edge_mm = 40.0f;
 _Static_assert(MOTOR_PWM_LIMIT == TRACK_MAX_PERCENT * 10, "PWM limit mismatch");
 _Static_assert(CORNER_OUTER_PERCENT <= TRACK_MAX_PERCENT, "Corner PWM exceeds limit");
 _Static_assert(PROBE_PWM_PERCENT <= TRACK_MAX_PERCENT, "Probe PWM exceeds limit");
+_Static_assert(VISION_RESCUE_MAX_PERCENT <= TRACK_MAX_PERCENT, "Vision rescue PWM exceeds limit");
 
 typedef enum {
     WAITING, DRIVING, LINE_LOST, LINE_AMBIGUOUS, MOTOR_ERROR, ENCODER_RATE, CONTROL_TIMEOUT,
@@ -133,7 +139,7 @@ typedef enum {
 } RunState;
 
 typedef enum { CORNER_NONE, CORNER_LEFT, CORNER_RIGHT } CornerDirection;
-typedef enum { RECOVERY_IDLE, RECOVERY_PROBE, RECOVERY_WAIT } RecoveryPhase;
+typedef enum { RECOVERY_IDLE, RECOVERY_PROBE, RECOVERY_WAIT, RECOVERY_VISION_RESCUE } RecoveryPhase;
 
 typedef struct {
     CornerDirection direction;
@@ -152,6 +158,10 @@ static bool ambiguous_pending;
 static uint32_t ambiguous_since_ms;
 static RecoveryPhase recovery_phase;
 static uint32_t wait_since_ms;
+static uint32_t vision_rescue_since_ms;
+static uint32_t vision_rescue_last_ok_ms;
+static bool vision_rescue_attempted;
+static bool vision_rescue_from_avoid;
 static uint8_t reacquire_samples;
 static uint8_t last_left_percent, last_right_percent;
 static volatile uint8_t last_black_mask, stopped_black_mask;
@@ -224,6 +234,10 @@ static void configure_line_follow(void)
     white_pending = false;
     ambiguous_pending = false;
     recovery_phase = RECOVERY_IDLE;
+    vision_rescue_since_ms = 0;
+    vision_rescue_last_ok_ms = 0;
+    vision_rescue_attempted = false;
+    vision_rescue_from_avoid = false;
     reacquire_samples = 0;
 }
 
@@ -568,6 +582,59 @@ static void set_drive_pwm(uint8_t left, uint8_t right)
     __set_PRIMASK(mask);
 }
 
+static bool vision_rescue_pwm(uint32_t now, uint8_t *out_left, uint8_t *out_right)
+{
+    VisionSnapshot vis;
+    VisionUart_GetSnapshot(&vis);
+    if (!VisionUart_IsFresh(&vis, now, VISION_UART_DEFAULT_TIMEOUT_MS) ||
+        (vis.latest.flags & VISION_FLAG_LINE_VALID) == 0u ||
+        vis.latest.line_offset == VISION_UART_OFFSET_INVALID) {
+        return false;
+    }
+    int32_t off = (int32_t)vis.latest.line_offset;
+    if (off > 100) {
+        off = 100;
+    } else if (off < -100) {
+        off = -100;
+    }
+    const int32_t diff = (off * VISION_RESCUE_DIFF_PERCENT) / 100;
+    int32_t left = (int32_t)VISION_RESCUE_BASE_PERCENT + diff;
+    int32_t right = (int32_t)VISION_RESCUE_BASE_PERCENT - diff;
+    if (left < 0) {
+        left = 0;
+    } else if (left > (int32_t)VISION_RESCUE_MAX_PERCENT) {
+        left = (int32_t)VISION_RESCUE_MAX_PERCENT;
+    }
+    if (right < 0) {
+        right = 0;
+    } else if (right > (int32_t)VISION_RESCUE_MAX_PERCENT) {
+        right = (int32_t)VISION_RESCUE_MAX_PERCENT;
+    }
+    *out_left = (uint8_t)left;
+    *out_right = (uint8_t)right;
+    return true;
+}
+
+static bool try_enter_vision_rescue(uint32_t now, bool from_avoid)
+{
+    if (vision_rescue_attempted) {
+        return false;
+    }
+    uint8_t left = 0u, right = 0u;
+    if (!vision_rescue_pwm(now, &left, &right)) {
+        return false;
+    }
+    vision_rescue_attempted = true;
+    vision_rescue_from_avoid = from_avoid;
+    vision_rescue_since_ms = now;
+    vision_rescue_last_ok_ms = now;
+    corner = (CornerState){0};
+    white_pending = true;
+    recovery_phase = RECOVERY_VISION_RESCUE;
+    set_drive_pwm(left, right);
+    return true;
+}
+
 static void begin_probe(void)
 {
     uint8_t left = last_left_percent;
@@ -590,6 +657,8 @@ static bool line_ready_to_track(uint32_t now, bool valid_line)
 {
     if (valid_line && recovery_phase == RECOVERY_IDLE) {
         white_pending = false;
+        vision_rescue_attempted = false;
+        vision_rescue_from_avoid = false;
         return true;
     }
     if (!white_pending) {
@@ -603,12 +672,28 @@ static bool line_ready_to_track(uint32_t now, bool valid_line)
     const uint32_t confirm_ms = LINE_LOSS_CONFIRM_MS;
     const uint32_t probe_ms = LINE_LOSS_PROBE_MS;
     const uint32_t wait_ms = LINE_LOSS_WAIT_MS;
-    if ((wait_ms == 0u && elapsed >= confirm_ms + probe_ms) ||
-        (recovery_phase == RECOVERY_WAIT && now - wait_since_ms >= wait_ms)) {
+    if (recovery_phase == RECOVERY_VISION_RESCUE) {
+        if (now - vision_rescue_since_ms >= VISION_RESCUE_MS ||
+            now - vision_rescue_last_ok_ms >= VISION_RESCUE_BLIND_MS) {
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+            stop(vision_rescue_from_avoid ? AVOIDANCE_ERROR : LINE_LOST);
+#else
+            stop(LINE_LOST);
+#endif
+            return false;
+        }
+    } else if ((wait_ms == 0u && elapsed >= confirm_ms + probe_ms) ||
+               (recovery_phase == RECOVERY_WAIT && now - wait_since_ms >= wait_ms)) {
+        if (try_enter_vision_rescue(now, false)) {
+            return false;
+        }
         stop(LINE_LOST);
         return false;
     }
     if (corner_timed_out(now)) {
+        if (!valid_line && try_enter_vision_rescue(now, false)) {
+            return false;
+        }
         stop(CORNER_TIMEOUT);
         return false;
     }
@@ -618,6 +703,8 @@ static bool line_ready_to_track(uint32_t now, bool valid_line)
     } else if (++reacquire_samples >= REACQUIRE_SAMPLES) {
         recovery_phase = RECOVERY_IDLE;
         white_pending = false;
+        vision_rescue_attempted = false;
+        vision_rescue_from_avoid = false;
         return true;
     }
 
@@ -625,7 +712,13 @@ static bool line_ready_to_track(uint32_t now, bool valid_line)
     if (run_state != DRIVING) {
         return false;
     }
-    if (probe_ms != 0u && recovery_phase == RECOVERY_IDLE && elapsed >= confirm_ms) {
+    if (recovery_phase == RECOVERY_VISION_RESCUE) {
+        uint8_t left = 0u, right = 0u;
+        if (vision_rescue_pwm(now, &left, &right)) {
+            vision_rescue_last_ok_ms = now;
+            set_drive_pwm(left, right);
+        }
+    } else if (probe_ms != 0u && recovery_phase == RECOVERY_IDLE && elapsed >= confirm_ms) {
         begin_probe();
     } else if (wait_ms != 0u && recovery_phase == RECOVERY_PROBE && elapsed >= confirm_ms + probe_ms) {
         recovery_phase = RECOVERY_WAIT;
@@ -689,6 +782,26 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
     const int32_t right_mm = travel_mm(right, start_right_counts, encoder_counts_right);
     const AvoidanceCommand command = obstacle_avoidance_step(&avoidance, now, left_mm, right_mm, &line);
     if (avoidance.phase == AVOID_STOPPED) {
+        if (avoidance.fault == AVOID_LINE_TIMEOUT && !vision_rescue_attempted) {
+            uint8_t left = 0u, right = 0u;
+            if (vision_rescue_pwm(now, &left, &right)) {
+                AvoidanceRange saved_ranges[3];
+                for (unsigned i = 0u; i < 3u; ++i) {
+                    saved_ranges[i] = avoidance.ranges[i];
+                }
+                obstacle_avoidance_reset(&avoidance);
+                for (unsigned i = 0u; i < 3u; ++i) {
+                    avoidance.ranges[i] = saved_ranges[i];
+                }
+                avoidance_had_control = false;
+                avoidance_motion.left_direction = 0;
+                avoidance_motion.right_direction = 0;
+                configure_line_follow();
+                (void)try_enter_vision_rescue(now, true);
+                white_since_ms = now;
+                return true;
+            }
+        }
         stop(AVOIDANCE_ERROR);
         return false;
     }
@@ -871,6 +984,8 @@ static void report_status(RunState state)
             DebugUart_Write("PROBE\r\n");
         } else if (recovery_phase == RECOVERY_WAIT) {
             DebugUart_Write("WAIT_LINE\r\n");
+        } else if (recovery_phase == RECOVERY_VISION_RESCUE) {
+            DebugUart_Write("VISION_RESCUE\r\n");
         } else if (corner.direction == CORNER_LEFT) {
             DebugUart_Write("TURN_LEFT\r\n");
         } else if (corner.direction == CORNER_RIGHT) {
@@ -947,6 +1062,7 @@ int main(void)
     };
     DebugUart_Init(115200);
     VisionUart_Init(115200u);
+    DebugUart_SetMirror(VisionUart_PutChar, VisionUart_PollTx, VisionUart_TxBusy);
     if (!Motor_Configure(&wiring)) {
         DebugUart_Write("STOP MOTOR_CONFIG\r\n");
         for (;;) {

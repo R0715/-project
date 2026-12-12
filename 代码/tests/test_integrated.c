@@ -49,14 +49,25 @@ void DebugUart_Write(const char *message) { (void)message; }
 void DebugUart_Number(int32_t number) { (void)number; }
 void DebugUart_PutChar(char c) { (void)c; }
 bool DebugUart_ReadByte(uint8_t *byte) { (void)byte; return false; }
+void DebugUart_SetMirror(void (*put_char)(char c), void (*poll_tx)(void), bool (*tx_busy)(void))
+{
+    (void)put_char;
+    (void)poll_tx;
+    (void)tx_busy;
+}
+static bool fake_vis_fresh;
+static VisionSnapshot fake_vis_snap;
 void VisionUart_Init(uint32_t baud_rate) { (void)baud_rate; }
-void VisionUart_GetSnapshot(VisionSnapshot *out) { memset(out, 0, sizeof *out); }
+void VisionUart_PutChar(char c) { (void)c; }
+void VisionUart_PollTx(void) {}
+bool VisionUart_TxBusy(void) { return false; }
+void VisionUart_GetSnapshot(VisionSnapshot *out) { *out = fake_vis_snap; }
 bool VisionUart_IsFresh(const VisionSnapshot *snap, uint32_t now_ms, uint32_t timeout_ms)
 {
     (void)snap;
     (void)now_ms;
     (void)timeout_ms;
-    return false;
+    return fake_vis_fresh;
 }
 bool pa6_sonar_init(void) { return true; }
 bool pa6_sonar_poll(uint32_t now_ms, Pa6SonarReading *reading)
@@ -130,6 +141,8 @@ static void start_tracking(void)
     set_range(PA6_SONAR_LEFT, PA6_SONAR_CLEAR, 4000u);
     set_range(PA6_SONAR_FRONT, PA6_SONAR_CLEAR, 4000u);
     set_range(PA6_SONAR_RIGHT, PA6_SONAR_CLEAR, 4000u);
+    fake_vis_fresh = false;
+    memset(&fake_vis_snap, 0, sizeof fake_vis_snap);
     center_line();
     advance(SENSOR_STARTUP_MS + CENTERED_START_MS - SAMPLE_MS);
     assert(run_state == WAITING && !motor_armed);
@@ -236,6 +249,34 @@ static void test_avoidance_stall_protection(void)
     assert(run_state == AVOIDANCE_STALL && pwm_left == 0 && pwm_right == 0);
 }
 
+static void test_avoid_line_timeout_triggers_vision_rescue(void)
+{
+    start_tracking();
+    fake_vis_fresh = true;
+    fake_vis_snap.latest.obs_side = VISION_OBS_LEFT;
+    fake_vis_snap.latest.flags = VISION_FLAG_LINE_VALID;
+    fake_vis_snap.latest.line_offset = -80;
+
+    detect_front_obstacle();
+    simulate_motion = true;
+    advance(180u);
+    /* Vision obs_side must NOT skip AVOID_SCAN during obstacle avoidance. */
+    assert(avoidance.phase == AVOID_SCAN);
+    set_range(PA6_SONAR_FRONT, PA6_SONAR_CLEAR, 4000u);
+    set_gray(0u, 0u);
+    for (unsigned steps = 0; steps < 6000u && recovery_phase != RECOVERY_VISION_RESCUE; ++steps) {
+        assert(run_state == DRIVING);
+        advance(SAMPLE_MS);
+    }
+    assert(run_state == DRIVING && recovery_phase == RECOVERY_VISION_RESCUE);
+    assert(avoidance.phase == AVOID_FOLLOW);
+    assert(pwm_left == 40 && pwm_right == 260);
+
+    center_line();
+    advance(SAMPLE_MS * REACQUIRE_SAMPLES);
+    assert(run_state == DRIVING && recovery_phase == RECOVERY_IDLE && !white_pending);
+}
+
 int main(void)
 {
     test_track_and_corner();
@@ -243,6 +284,7 @@ int main(void)
     test_sonar_fault_preempts_line_motion();
     test_bypass_rejoins_tracking();
     test_avoidance_stall_protection();
+    test_avoid_line_timeout_triggers_vision_rescue();
     puts("PA6 200 Hz integrated tracking, clearance, sonar fault, stall and lane rejoin passed");
     return 0;
 }

@@ -51,4 +51,9 @@ void VisionUart_GetSnapshot(VisionSnapshot *out);
 /* 判断视觉数据是否在 timeout_ms（默认 250 ms）内有效。 */
 bool VisionUart_IsFresh(const VisionSnapshot *snap, uint32_t now_ms, uint32_t timeout_ms);
 
+/* 非阻塞将单字节调试日志镜像发送到 USART2 TX（PA2 -> RDK X5）。 */
+void VisionUart_PutChar(char c);
+void VisionUart_PollTx(void);
+bool VisionUart_TxBusy(void);
+
 #endif /* CAR_VISION_UART_H */
