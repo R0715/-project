@@ -6,6 +6,7 @@
 
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
 #include "obstacle_avoidance.h"
+#include "finish_line.h"
 #endif
 
 typedef enum {
@@ -30,6 +31,7 @@ typedef struct {
     LineFollowStatus line_status;
 #if PA6_AVOIDANCE
     const ObstacleAvoidance *avoid;
+    FinishMark finish_mark;
 #endif
 } ControlStatus;
 

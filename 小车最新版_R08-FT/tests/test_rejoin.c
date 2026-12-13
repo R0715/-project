@@ -13,12 +13,11 @@ typedef struct {
 static Run start(AvoidancePhase phase, int side)
 {
     Run r = { .a = { .phase = phase, .phase_ms = 10, .left_line = true,
-                      .entry_left_mm = 3, .entry_right_mm = 2, .orbit_arc_twice_mm = 340 },
+                      .entry_left_mm = -80, .entry_right_mm = -80, .obstacle_count = 1 },
               .now = 100, .left = 20, .right = 20 };
     r.a.side = (int8_t)side;
     r.a.pose_left_mm = r.left;
     r.a.pose_right_mm = r.right;
-    r.a.target_yaw_scaled = side * 10000;
     return r;
 }
 
@@ -92,21 +91,21 @@ static void test_split_and_jump(void)
 static void test_rollback(void)
 {
     for (int side = -1; side <= 1; side += 2) {
-        for (int k = 0; k < 2; ++k) {
-            const AvoidancePhase phase = k ? AVOID_PASS : AVOID_REJOIN;
+        const AvoidancePhase phases[] = { AVOID_PASS, AVOID_TURN_IN, AVOID_REJOIN };
+        for (int k = 0; k < 3; ++k) {
+            const AvoidancePhase phase = phases[k];
             Run r = verifying(phase, side);
-            const int64_t target = r.a.target_yaw_scaled;
-            const int64_t arc = r.a.orbit_arc_twice_mm;
             tick(&r, 0x18, 2);
             assert(tick(&r, 0x58, 1).action == AVOID_BRAKE);
             assert(r.a.phase == phase && r.a.phase_ms == 10 && r.a.side == side);
-            assert(r.a.entry_left_mm == 3 && r.a.entry_right_mm == 2);
-            assert(r.a.target_yaw_scaled == target && r.a.orbit_arc_twice_mm == arc + 6);
+            assert(r.a.entry_left_mm == -80 && r.a.entry_right_mm == -80);
+            assert(r.a.obstacle_count == 1 && r.a.pose_left_mm == 23 && r.a.pose_right_mm == 23);
             assert(!r.a.post_bypass && r.a.check.blanked);
             assert(tick(&r, 0x18, 0).action == AVOID_DRIVE && r.a.phase == phase);
         }
     }
     Run r = start(AVOID_REJOIN, 1);
+    tick(&r, 1, 1);
     tick(&r, 1, 1);
     tick(&r, 3, 1);
     assert(r.a.phase == AVOID_ALIGN);
@@ -153,15 +152,80 @@ static void test_distance(void)
 
 static void test_transverse(void)
 {
-    for (int n = 0; n < 3; ++n) {
-        Run r = start(AVOID_REJOIN, -1);
-        r.a.entry_yaw_mm = -210;
-        const int width = n == 0 ? 5 : n == 1 ? 22 : 50;
-        for (int i = 0; i < width; ++i) tick(&r, 0xff, 1);
-        assert(r.a.phase == AVOID_REJOIN);
-        tick(&r, 0, 1);
-        assert(r.a.phase == (width == 22 ? AVOID_ALIGN : AVOID_REJOIN));
+    for (int side = -1; side <= 1; side += 2) {
+        for (int count = 4; count <= 8; ++count) {
+            Run r = start(AVOID_REJOIN, side);
+            uint8_t mask = (uint8_t)((1u << count) - 1);
+            AvoidanceCommand cmd = tick(&r, mask, 1);
+            if (count < 6) {
+                assert(r.a.phase == AVOID_REJOIN);
+                cmd = tick(&r, mask, 1);
+            }
+            assert(r.a.phase == AVOID_PERP_RETRY);
+            assert(side < 0 ? (!cmd.left_pwm && cmd.right_pwm) : (cmd.left_pwm && !cmd.right_pwm));
+            for (int i = 0; i < 40; ++i) tick(&r, 0xff, 1);
+            assert(r.a.phase == AVOID_PERP_RETRY);
+            for (int i = 0; i < 5; ++i) tick(&r, 0x18, 1);
+            assert(r.a.phase == AVOID_VERIFY);
+            tick(&r, 0x58, 1);
+            assert(r.a.phase == AVOID_PERP_RETRY && r.a.side == side && r.a.obstacle_count == 1);
+        }
     }
+}
+
+static void test_bend_handoff(void)
+{
+    for (int dir = -1; dir <= 1; dir += 2) {
+        const uint8_t edge = dir < 0 ? 0x06u : 0x60u;
+        /* First pass from a narrow lock to a short oblique stripe, then
+         * towards an edge opposite to the original bypass direction. */
+        Run r = verifying(AVOID_TURN_IN, -dir);
+        tick(&r, 0x3c, 1);
+        tick(&r, dir < 0 ? 0x3e : 0x7c, 1);
+        tick(&r, 0x3c, 1);
+        assert(r.a.phase == AVOID_VERIFY && r.a.check.missed_twice == 6);
+        tick(&r, dir < 0 ? 0x0cu : 0x30u, 1);
+        assert(tick(&r, edge, 1).action == AVOID_BRAKE);
+        assert(tick(&r, edge, 0).action == AVOID_BRAKE);
+        assert(r.a.phase == AVOID_VERIFY);
+        AvoidanceCommand cmd = tick(&r, edge, 0);
+        assert(r.a.phase == AVOID_BEND && r.a.bend_dir == dir && r.a.side == -dir);
+        assert(cmd.left_pwm == (dir < 0 ? 0 : 280) && cmd.right_pwm == (dir < 0 ? 280 : 0));
+        Run limit = r;
+        cmd = sample(&limit, 0, dir > 0 ? 375 : 0, dir < 0 ? 375 : 0, 5, 900);
+        assert(cmd.action == AVOID_BRAKE && limit.a.fault == AVOID_LINE_TIMEOUT);
+        limit = r;
+        for (int i = 0; i < 360; ++i) cmd = tick(&limit, 0, 0);
+        assert(cmd.action == AVOID_BRAKE && limit.a.fault == AVOID_LINE_TIMEOUT);
+        for (int i = 0; i < 5; ++i) tick(&r, 0x18, 1);
+        assert(r.a.phase == AVOID_VERIFY && !r.a.check.travel_twice);
+        Run noise = r;
+        tick(&noise, 0x42, 1);
+        assert(noise.a.phase == AVOID_TURN_IN && noise.a.check.blanked);
+        for (int i = 0; i < 29; ++i) tick(&r, 0x18, 1);
+        assert(r.a.phase == AVOID_VERIFY && r.a.obstacle_count == 1);
+        assert(tick(&r, 0x18, 1).action == AVOID_RESUME_TRACK);
+
+        r = verifying(AVOID_REJOIN, -dir);
+        tick(&r, edge, 1);
+        tick(&r, 0x18, 1);
+        tick(&r, edge, 1);
+        tick(&r, edge, 0);
+        assert(r.a.phase == AVOID_VERIFY);
+        const Pa6SonarReading close = {
+            dir < 0 ? PA6_SONAR_LEFT : PA6_SONAR_RIGHT, PA6_SONAR_ECHO, 115, r.now + 5
+        };
+        obstacle_avoidance_record(&r.a, &close);
+        assert(tick(&r, edge, 0).action == AVOID_BRAKE);
+        assert(r.a.phase == AVOID_BEND && r.a.blocked_wait);
+        assert(tick(&r, edge, 0).action == AVOID_DRIVE);
+    }
+    Run r = verifying(AVOID_REJOIN, -1);
+    for (int i = 0; i < 6; ++i) tick(&r, 0x3c, 1);
+    assert(r.a.phase == AVOID_REJOIN && !r.a.post_bypass);
+    r = verifying(AVOID_REJOIN, -1);
+    tick(&r, 0x80, 1); /* Impossible jump from the middle. */
+    assert(r.a.phase == AVOID_REJOIN && !r.a.post_bypass);
 }
 
 int main(void)
@@ -170,5 +234,6 @@ int main(void)
     test_rollback();
     test_distance();
     test_transverse();
+    test_bend_handoff();
     return 0;
 }

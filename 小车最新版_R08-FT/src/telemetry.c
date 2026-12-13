@@ -11,7 +11,7 @@ void Telemetry_Init(void)
     if (PA6_ENCODER_LEFT_COUNTS == 0u || PA6_ENCODER_RIGHT_COUNTS == 0u) {
         DebugUart_Write("SONAR CHECK | MOTOR DISARMED\r\n");
     } else {
-        DebugUart_Write("SONAR AVOIDANCE | " PINOUT_TAG "\r\n");
+        DebugUart_Write("SONAR AVOIDANCE | " PINOUT_TAG " | FINISH V3\r\n");
     }
 #endif
     DebugUart_Write(PINOUT_TAG " CORNER LINE | CH1 LEFT" SAMPLE_BANNER LOSS_BANNER PROBE_BANNER WAIT_BANNER "\r\n");
@@ -21,15 +21,18 @@ void Telemetry_Init(void)
 static void report_avoidance(uint32_t now, const ObstacleAvoidance *avoid)
 {
     static const char *const phase_names[] = {
-        "FOLLOW", "CHECK", "SCAN", "TURN_OUT", "SHIFT_OUT", "ALIGN", "PASS", "TURN_IN", "REJOIN", "STOPPED", "VERIFY"
+        "FOLLOW", "-", "-", "TURN_OUT", "-", "ALIGN", "PASS",
+        "TURN_IN", "REJOIN", "STOPPED", "VERIFY", "PERP", "CREEP", "BEND"
     };
-    _Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_VERIFY + 1, "phase_names mismatch");
+    _Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_BEND + 1, "phase_names mismatch");
     static const char *const fault_names[] = {
         "-", "SONAR", "NO_SPACE", "MANEUVER_TIMEOUT", "LINE_TIMEOUT"
     };
     static const char *const sensor_labels[] = {" L=", " F=", " R="};
     DebugUart_Write("AVOID=");
     DebugUart_Write(phase_names[avoid->phase]);
+    if (avoid->phase == AVOID_BEND)
+        DebugUart_Write(avoid->bend_dir < 0 ? " TURN=L" : " TURN=R");
     if (avoid->phase == AVOID_VERIFY) {
         DebugUart_Write(" MM=");
         DebugUart_Number(avoid->check.travel_twice / 2);
@@ -38,10 +41,10 @@ static void report_avoidance(uint32_t now, const ObstacleAvoidance *avoid)
     }
     DebugUart_Write(" FAULT=");
     DebugUart_Write(fault_names[avoid->fault]);
-    if (avoid->phase == AVOID_TURN_OUT || avoid->phase == AVOID_TURN_IN) {
-        DebugUart_Write(" RADIUS=");
-        DebugUart_Number((int32_t)avoid->radius_mm);
-    }
+    DebugUart_Write(" OBS=");
+    DebugUart_Number(avoid->obstacle_count);
+    DebugUart_Write(" SIDE=");
+    DebugUart_Write(avoid->side < 0 ? "L" : avoid->side > 0 ? "R" : "-");
     for (unsigned i = 0; i < sizeof sensor_labels / sizeof sensor_labels[0]; ++i) {
         const AvoidanceRange *range = &avoid->ranges[i];
         DebugUart_Write(sensor_labels[i]);
@@ -103,7 +106,18 @@ void Telemetry_ReportStatus(ControlStatus status)
             DebugUart_Write("TRACK\r\n");
         }
         break;
-    case FINISHED: DebugUart_Write("STOP FINISH\r\n"); break;
+    case FINISHED:
+        DebugUart_Write("STOP FINISH\r\n");
+#if PA6_AVOIDANCE
+        switch (status.finish_mark) {
+        case FINISH_FULL: DebugUart_Write("BAR=FULL\r\n"); break;
+        case FINISH_WIDE: DebugUart_Write("BAR=WIDE\r\n"); break;
+        case FINISH_LEFT_FIRST: DebugUart_Write("BAR=L_TO_R\r\n"); break;
+        case FINISH_RIGHT_FIRST: DebugUart_Write("BAR=R_TO_L\r\n"); break;
+        default: break;
+        }
+#endif
+        break;
     case LINE_LOST: DebugUart_Write("STOP LINE_LOST\r\n"); break;
     case LINE_AMBIGUOUS: DebugUart_Write("STOP LINE_AMBIGUOUS\r\n"); break;
     case MOTOR_ERROR: DebugUart_Write("STOP MOTOR_INIT\r\n"); break;
@@ -162,13 +176,13 @@ void Telemetry_Update(uint32_t now, const ControlStatus *status)
     static CornerDirection direction = CORNER_NONE;
     static RecoveryPhase recovery = RECOVERY_IDLE;
     static VisionMode vision = VIS_PASSIVE;
-    bool verify_changed = false;
+    bool avoidance_changed = false;
 #if PA6_AVOIDANCE
-    static bool verifying;
-    verify_changed = verifying != (status->avoid->phase == AVOID_VERIFY);
-    verifying = status->avoid->phase == AVOID_VERIFY;
+    static AvoidancePhase last_phase;
+    avoidance_changed = last_phase != status->avoid->phase;
+    last_phase = status->avoid->phase;
 #endif
-    if (verify_changed || status->state != state || status->direction != direction ||
+    if (avoidance_changed || status->state != state || status->direction != direction ||
         status->recovery != recovery || status->vision != vision || now - last_report_ms >= REPORT_MS) {
         last_report_ms = now;
         state = status->state;

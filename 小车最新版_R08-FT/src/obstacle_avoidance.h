@@ -4,11 +4,15 @@
 #include "line_follow.h"
 #include "pa6_sonar.h"
 
-enum { AVOIDANCE_RANGE_MAX_AGE_MS = 260 };
+enum {
+    AVOIDANCE_RANGE_MAX_AGE_MS = 260, FINISH_MIN_OBSTACLES = 4,
+    WHEEL_TRACK_MM = 147, FOLLOW_LIMIT_PWM = 220
+};
 
 typedef enum {
-    AVOID_FOLLOW, AVOID_CHECK, AVOID_SCAN, AVOID_TURN_OUT, AVOID_SHIFT_OUT, AVOID_ALIGN,
-    AVOID_PASS, AVOID_TURN_IN, AVOID_REJOIN, AVOID_STOPPED, AVOID_VERIFY
+    /* Preserve the numeric IDs of phases stored in the R08 Flash log. */
+    AVOID_FOLLOW = 0, AVOID_TURN_OUT = 3, AVOID_ALIGN = 5, AVOID_PASS = 6,
+    AVOID_TURN_IN, AVOID_REJOIN, AVOID_STOPPED, AVOID_VERIFY, AVOID_PERP_RETRY, AVOID_CREEP, AVOID_BEND
 } AvoidancePhase;
 
 typedef enum {
@@ -39,7 +43,6 @@ typedef struct {
     uint8_t clear_count;
     bool seen;
     bool valid;
-    bool blocked;
 } AvoidanceRange;
 
 /* Preserve the original avoidance leg and its deadline across tentative locks. */
@@ -49,10 +52,9 @@ typedef struct {
     int32_t search_left, search_right;
     uint32_t noise_ms, center_ms, gap_ms;
     int32_t start_left, start_right;
-    int32_t band_left, band_right;
     uint16_t missed_twice, gap_twice, travel_twice;
     float previous_mm;
-    bool blanked, gap, band, broad;
+    bool blanked, gap;
 } RejoinCheck;
 
 typedef struct {
@@ -63,43 +65,20 @@ typedef struct {
     uint32_t phase_ms;
     uint32_t last_step_ms;
     uint32_t missing_since_ms;
-    uint32_t last_bias_ms;
-    uint32_t scan_dwell_ms;
-    int32_t entry_left_mm;
-    int32_t entry_right_mm;
-    int32_t pose_left_mm;
-    int32_t pose_right_mm;
-    int32_t follow_left_mm;
-    int32_t follow_right_mm;
-    int32_t curve_bias; /* < 0: recent left curve, > 0: recent right curve. */
-    int32_t line_bias;  /* Filtered gray error_mm * 16 (< 0: left curve, > 0: right curve). */
-    int64_t entry_yaw_mm;
-    int64_t target_yaw_scaled; /* Desired yaw_mm * 1000 during arc orbit/rejoin. */
-    int64_t align_start_yaw_mm;
-    int64_t orbit_arc_twice_mm;
-    int64_t forward_scaled;
-    int64_t lateral_scaled;
-    uint16_t pass_mm;
-    uint16_t radius_mm;
-    uint16_t rejoin_travel_mm;
-    uint16_t scan_left_front_mm;
-    uint16_t scan_right_front_mm;
-    uint16_t scan_left_side_mm;
-    uint16_t scan_right_side_mm;
+    uint32_t bypass_ms, blocked_ms, guard_ms;
+    int32_t entry_left_mm, entry_right_mm;
+    int32_t pose_left_mm, pose_right_mm;
+    int64_t entry_yaw_mm; /* Left minus right at the start of this obstacle. */
+    int64_t guard_twice;
+    uint16_t obstacle_count; /* New confirmations since reset, including this bypass. */
     int8_t side; /* -1 = left, +1 = right. */
-    uint8_t scan_stage;
-    int8_t scan_line_hint; /* -1 = left line seen, +1 = right line seen, 0 = none. */
-    uint8_t align_stage;
-    uint8_t dark_floor_retries;
-    uint8_t white_frames;
-    uint8_t centered_frames;
-    uint8_t contact_frames;
-    bool stepped;
-    bool missing;
-    bool left_line;
-    bool has_follow_pose;
-    bool post_bypass;
-    bool post_bypass_side_clear;
+    int8_t bend_dir; /* Actual stripe direction, independent of bypass side. */
+    uint8_t bend_frames;
+    bool saw_center;
+    uint8_t attempts;
+    uint8_t white_frames, centered_frames, contact_frames, wide_frames;
+    bool stepped, missing, left_line, blocked_wait;
+    bool guarding, post_bypass;
 } ObstacleAvoidance;
 
 /* Zero-initialize or reset once before enabling motion. */
@@ -107,7 +86,7 @@ void obstacle_avoidance_reset(ObstacleAvoidance *avoidance);
 void obstacle_avoidance_record(ObstacleAvoidance *avoidance, const Pa6SonarReading *reading);
 
 /* Call once per gray frame, every 5 or 10 ms. Travel is signed cumulative mm, forward positive.
- * DRIVE outputs signed per-mille PWM. LIMIT_TRACK preserves the follower's wheel ratio.
+ * DRIVE outputs 0..340 per-mille PWM. LIMIT_TRACK preserves the follower's wheel ratio.
  * RESUME_TRACK asks the caller to reset follower history before using the current gray frame. */
 AvoidanceCommand obstacle_avoidance_step(ObstacleAvoidance *avoidance, uint32_t now_ms,
                                         int32_t left_mm, int32_t right_mm,

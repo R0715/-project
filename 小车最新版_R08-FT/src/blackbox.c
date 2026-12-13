@@ -5,7 +5,8 @@
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE && defined(FLASH)
 enum {
     BLACKBOX_FLASH_ADDR = 0x0800FC00u,
-    BLACKBOX_MAGIC = 0xA5u,
+    BLACKBOX_LEGACY_MAGIC = 0xA5u,
+    BLACKBOX_MAGIC = 0xA6u,
     BLACKBOX_CAPACITY = 42u
 };
 
@@ -20,7 +21,7 @@ typedef struct {
     uint16_t left_mm;
     uint16_t front_mm;
     uint16_t right_mm;
-    uint16_t radius_mm;
+    uint16_t obstacle_count;
     int32_t enc_left;
     int32_t enc_right;
 } BlackboxRecord;
@@ -88,7 +89,7 @@ static void blackbox_log(uint32_t now, RunState state, const ObstacleAvoidance *
         .left_mm = blackbox_range_mm(&avoid->ranges[PA6_SONAR_LEFT], now),
         .front_mm = blackbox_range_mm(&avoid->ranges[PA6_SONAR_FRONT], now),
         .right_mm = blackbox_range_mm(&avoid->ranges[PA6_SONAR_RIGHT], now),
-        .radius_mm = avoid->radius_mm,
+        .obstacle_count = avoid->obstacle_count,
         .enc_left = left,
         .enc_right = right,
     };
@@ -124,13 +125,13 @@ void Blackbox_Dump(void)
     };
     _Static_assert(sizeof state_names / sizeof state_names[0] == AVOIDANCE_STALL + 1, "bb state_names mismatch");
     static const char *const phase_names[] = {
-        "FLW", "CHK", "SCN", "T_OUT", "SHFT", "ALGN", "PASS", "T_IN", "REJN", "STOP", "VRFY"
+        "FLW", "CHK", "SCN", "T_OUT", "SHFT", "ALGN", "PASS", "T_IN", "REJN", "STOP", "VRFY", "PERP", "CRP", "BEND"
     };
-    _Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_VERIFY + 1, "bb phase_names mismatch");
+    _Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_BEND + 1, "bb phase_names mismatch");
     static const char *const fault_names[] = { "-", "SONAR", "NOSP", "TO", "LINETO" };
 
     const BlackboxRecord *recs = (const BlackboxRecord *)BLACKBOX_FLASH_ADDR;
-    if (recs[0].magic != BLACKBOX_MAGIC) {
+    if (recs[0].magic != BLACKBOX_MAGIC && recs[0].magic != BLACKBOX_LEGACY_MAGIC) {
         DebugUart_Write("BB: EMPTY\r\n");
         DebugUart_Flush();
         return;
@@ -139,7 +140,7 @@ void Blackbox_Dump(void)
     DebugUart_Flush();
     for (unsigned i = 0u; i < BLACKBOX_CAPACITY; ++i) {
         const BlackboxRecord r = recs[i];
-        if (r.magic != BLACKBOX_MAGIC) {
+        if (r.magic != recs[0].magic) {
             break;
         }
         DebugUart_Write("BB t=");
@@ -155,8 +156,8 @@ void Blackbox_Dump(void)
                         ? fault_names[r.avoid_fault] : "?");
         DebugUart_Write(" SD=");
         DebugUart_Number((int32_t)r.side);
-        DebugUart_Write(" R=");
-        DebugUart_Number((int32_t)r.radius_mm);
+        DebugUart_Write(r.magic == BLACKBOX_MAGIC ? " OBS=" : " R=");
+        DebugUart_Number((int32_t)r.obstacle_count);
         DebugUart_Write(" L/F/R=");
         blackbox_print_range(r.left_mm);
         DebugUart_PutChar('/');

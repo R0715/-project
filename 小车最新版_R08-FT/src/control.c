@@ -9,6 +9,7 @@
 
 enum {
     WHEEL_CIRCUMFERENCE_MM = 151,
+    REJOIN_LOSS_YAW_MM = WHEEL_TRACK_MM * 2007 / 1000, /* ~115 degrees */
     MOTION_CHECK_MS = 1800,
     MOTION_MIN_MM = 4
 };
@@ -42,6 +43,10 @@ enum {
     FINISH_ARM_AFTER_MS = 5000,
     FINISH_TRACK_HISTORY_MS = 300,
     FINISH_POST_AVOID_MS = 1500,
+    REJOIN_CAUTION_MM = 500, REJOIN_CAUTION_MAX_MS = 4000,
+    REJOIN_TURN_MEMORY_MS = 120,
+    REJOIN_LOSS_MAX_MS = 1300,
+    REJOIN_EDGE_SAMPLES = 1 + 10 / SAMPLE_MS,
     AMBIGUOUS_CONFIRM_MS = 600,
     CONTROL_DEADLINE_MS = 60,
     ENCODER_WINDOW_MS = 20,
@@ -72,6 +77,14 @@ static bool left_start_bar;
 static uint32_t normal_track_ms;
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
 static uint32_t last_avoid_end_ms;
+static FinishDetector finish_detector;
+static FinishMark finish_mark;
+static struct {
+    bool active, searching;
+    CornerDirection direction, candidate;
+    uint32_t turn_ms;
+    int32_t left, right;
+} rejoin;
 #endif
 static bool white_pending;
 static uint32_t white_since_ms;
@@ -133,6 +146,12 @@ void Control_Init(void)
     vision = (VisionRecovery){0};
     reacquire_samples = 0;
     normal_track_ms = 0u;
+#if PA6_AVOIDANCE
+    finish_detector = (FinishDetector){0};
+    finish_mark = FINISH_NONE;
+    rejoin.active = rejoin.searching = false;
+    rejoin.direction = rejoin.candidate = CORNER_NONE;
+#endif
     probe_left_percent = 0u;
     probe_right_percent = 0u;
 }
@@ -218,9 +237,17 @@ static CornerDirection wide_corner_hint(uint8_t black_mask)
 static CornerDirection persistent_edge_hint(void)
 {
     CornerDirection edge = CORNER_NONE;
-    if (line.error_mm <= -corner_edge_mm) {
+    float edge_mm = corner_edge_mm;
+    unsigned samples = CORNER_EDGE_SAMPLES;
+#if PA6_AVOIDANCE
+    if (rejoin.active && !line_mask_split(line.black_mask)) {
+        edge_mm = 30.0f;
+        samples = REJOIN_EDGE_SAMPLES;
+    }
+#endif
+    if (line.error_mm <= -edge_mm) {
         edge = CORNER_LEFT;
-    } else if (line.error_mm >= corner_edge_mm) {
+    } else if (line.error_mm >= edge_mm) {
         edge = CORNER_RIGHT;
     }
     if (edge != corner.edge_direction) {
@@ -231,7 +258,7 @@ static CornerDirection persistent_edge_hint(void)
         return CORNER_NONE;
     }
     ++corner.edge_samples;
-    return corner.edge_samples >= CORNER_EDGE_SAMPLES ? edge : CORNER_NONE;
+    return corner.edge_samples >= samples ? edge : CORNER_NONE;
 }
 
 static bool corner_timed_out(uint32_t now)
@@ -374,6 +401,13 @@ static bool line_ready_to_track(uint32_t now, bool valid_line)
     return false;
 }
 
+static bool finish_armed(uint32_t now)
+{
+    return left_start_bar && recovery_phase == RECOVERY_IDLE &&
+           now - drive_started_ms >= FINISH_ARM_AFTER_MS &&
+           normal_track_ms >= FINISH_TRACK_HISTORY_MS;
+}
+
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
 static int32_t travel_mm(int32_t current, int32_t start, uint16_t per_turn)
 {
@@ -449,19 +483,87 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
         return false;
     }
     if (avoidance_had_control || command.action == AVOID_RESUME_TRACK) {
+        /* A brief sonar brake during FOLLOW must not drop rejoin protection. */
+        const bool protect = rejoin.active || command.action == AVOID_RESUME_TRACK;
         Control_Init();
         last_avoid_end_ms = now;
+        rejoin.active = protect;
         line = line_follow_step(&line_state, &config, raw, now);
         avoidance_had_control = false;
         avoidance_motion.left_direction = 0;
         avoidance_motion.right_direction = 0;
     }
-    if (command.action == AVOID_LIMIT_TRACK) {
+    /* Reuse the encoder snapshot above. Check the raw bar before any
+     * corner interpretation or recovery PWM changes the heading. */
+    if (avoidance.obstacle_count >= FINISH_MIN_OBSTACLES && avoidance.phase == AVOID_FOLLOW &&
+        now - last_avoid_end_ms >= FINISH_POST_AVOID_MS && finish_armed(now) &&
+        (!rejoin.searching || line.black_mask == 0xffu)) {
+        finish_mark = finish_line_step(&finish_detector, line.black_mask, now, left_mm, right_mm);
+        if (finish_mark != FINISH_NONE) {
+            stop(FINISHED);
+            return false;
+        }
+    } else if (finish_detector.previous) {
+        finish_detector = (FinishDetector){0};
+    }
+    /* The first bend may be reached at different speeds. Measure travel from
+     * the verified handoff, independent of the shorter sonar rearm window. */
+    if (rejoin.active && !rejoin.searching) {
+        const int64_t twice = (int64_t)left_mm - avoidance.entry_left_mm +
+                              (int64_t)right_mm - avoidance.entry_right_mm;
+        if (twice >= 2 * REJOIN_CAUTION_MM || now - avoidance.phase_ms >= REJOIN_CAUTION_MAX_MS)
+            rejoin.active = false;
+    }
+    if (command.action == AVOID_LIMIT_TRACK || command.action == AVOID_RESUME_TRACK) {
         *track_limit = command.track_pwm_limit;
     }
     return true;
 }
 
+/* After a bypass the bar can pass through the middle of a tight corner
+ * and briefly read white. Keep the last supported bend direction instead
+ * of projecting the last pair of wheel speeds forward for three seconds. */
+static bool rejoin_lost(uint32_t now)
+{
+    if (!rejoin.active || (!rejoin.searching && line.black_mask)) return false;
+    int32_t left, right;
+    Encoder_GetCounts(&left, &right);
+    if (!rejoin.searching) {
+        rejoin.searching = true;
+        rejoin.left = left;
+        rejoin.right = right;
+        white_since_ms = now;
+        reacquire_samples = 0;
+        if (now - rejoin.turn_ms > REJOIN_TURN_MEMORY_MS)
+            rejoin.direction = CORNER_NONE;
+    }
+    /* A single contiguous run with no pair three probes apart is 1-3 wide. */
+    if (line.status == LINE_FOLLOW_TRACKING && !line_mask_split(line.black_mask) &&
+        !(line.black_mask & (line.black_mask >> 3))) {
+        if (++reacquire_samples >= REACQUIRE_SAMPLES) {
+            rejoin.searching = false;
+            rejoin.direction = rejoin.candidate = CORNER_NONE;
+            corner = (CornerState){0};
+            return false;
+        }
+    } else {
+        reacquire_samples = 0;
+    }
+    const int64_t yaw = (int64_t)travel_mm(left, rejoin.left, encoder_counts_left)
+                         - travel_mm(right, rejoin.right, encoder_counts_right);
+    if (now - white_since_ms >= REJOIN_LOSS_MAX_MS ||
+        yaw >= REJOIN_LOSS_YAW_MM || yaw <= -REJOIN_LOSS_YAW_MM) {
+        stop(LINE_LOST);
+    } else if (rejoin.direction == CORNER_NONE) {
+        const uint32_t confirm_ms = LINE_LOSS_CONFIRM_MS;
+        if (now - white_since_ms >= confirm_ms) set_drive_pwm(0, 0);
+    } else {
+        corner.direction = rejoin.direction;
+        set_drive_pwm(rejoin.direction == CORNER_LEFT ? 0 : CORNER_OUTER_PERCENT,
+                      rejoin.direction == CORNER_RIGHT ? 0 : CORNER_OUTER_PERCENT);
+    }
+    return true;
+}
 
 void Control_ResetAvoidance(void)
 {
@@ -520,21 +622,14 @@ void Control_Step(uint32_t now)
         set_drive_pwm(launch, launch);
         return;
     }
-    const bool avoid_clear =
-#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
-        last_avoid_end_ms == 0u || now - last_avoid_end_ms >= FINISH_POST_AVOID_MS;
+#if PA6_AVOIDANCE
+    if (rejoin_lost(now)) return;
 #else
-        true;
-#endif
-    if (left_start_bar &&
-        recovery_phase == RECOVERY_IDLE &&
-        avoid_clear &&
-        now - drive_started_ms >= FINISH_ARM_AFTER_MS &&
-        normal_track_ms >= FINISH_TRACK_HISTORY_MS &&
-        line.black_mask == 0xFFu) {
+    if (finish_armed(now) && line.black_mask == 0xffu) {
         stop(FINISHED);
         return;
     }
+#endif
     const CornerDirection hint = wide_corner_hint(line.black_mask);
     const bool ambiguous = line.status == LINE_FOLLOW_AMBIGUOUS &&
         (hint == CORNER_NONE || (corner.direction != CORNER_NONE && corner.direction != hint));
@@ -550,7 +645,8 @@ void Control_Step(uint32_t now)
         if (recovery_phase == RECOVERY_PROBE) {
             vision = (VisionRecovery){ .mode = VIS_HOLD };
             set_drive_pwm(0, 0);
-            if (now - white_since_ms >= LINE_LOSS_CONFIRM_MS + LINE_LOSS_PROBE_MS) {
+            const uint32_t probe_end_ms = LINE_LOSS_CONFIRM_MS + LINE_LOSS_PROBE_MS;
+            if (now - white_since_ms >= probe_end_ms) {
                 if (LINE_LOSS_WAIT_MS == 0) {
                     stop(LINE_LOST);
                 } else {
@@ -560,6 +656,9 @@ void Control_Step(uint32_t now)
                 }
             }
         }
+#if PA6_AVOIDANCE
+        if (rejoin.active) rejoin.candidate = CORNER_NONE;
+#endif
         /* Treat brief ambiguous frames as noise while keeping safety checks active. */
         corner.edge_samples = 0;
         corner.center_samples = 0;
@@ -595,6 +694,21 @@ void Control_Step(uint32_t now)
     }
 
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+    if (rejoin.active) {
+        const bool clean = line.status == LINE_FOLLOW_TRACKING && !line_mask_split(line.black_mask);
+        CornerDirection next = hint;
+        if (clean && line.error_mm <= -24.0f) next = CORNER_LEFT;
+        if (clean && line.error_mm >= 24.0f) next = CORNER_RIGHT;
+        /* A lone edge sample must not launch an entire blind turn. */
+        if (next != CORNER_NONE && (next == rejoin.candidate || hint != CORNER_NONE)) {
+            rejoin.direction = next;
+            rejoin.turn_ms = now;
+        } else if (next != CORNER_NONE && next != rejoin.direction) {
+            rejoin.direction = CORNER_NONE;
+        }
+        rejoin.candidate = next;
+        if (track_limit > FOLLOW_LIMIT_PWM) track_limit = FOLLOW_LIMIT_PWM;
+    }
     if (corner.direction == CORNER_NONE) {
         const uint8_t peak = left > right ? left : right;
         if ((unsigned)peak * 10u > track_limit) {
@@ -617,7 +731,7 @@ ControlStatus Control_Status(void)
         .black_mask = line.black_mask, .stopped_mask = stopped_black_mask,
         .line_status = line.status,
 #if PA6_AVOIDANCE
-        .avoid = &avoidance,
+        .avoid = &avoidance, .finish_mark = finish_mark,
 #endif
     };
 }

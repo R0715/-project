@@ -18,12 +18,12 @@ for t in auto integrated line_follow obstacle_avoidance rejoin vision_uart pwm p
     opts=""
     case $t in
         auto) opts="src/vision_recovery.c" ;;
-        integrated) opts="$avoid src/obstacle_avoidance.c src/vision_recovery.c" ;;
+        integrated) opts="$avoid src/finish_line.c src/obstacle_avoidance.c src/vision_recovery.c" ;;
         obstacle_avoidance|rejoin) opts="src/obstacle_avoidance.c" ;;
         pin_check) opts="$avoid" ;;
         pwm) opts="-Wno-asm-operand-widths src/pwm.c" ;;
     esac
-    cc $flags $opts "tests/test_$t.c" src/line_follow.c -o "$out/$t"
+    cc $flags $opts "tests/test_$t.c" src/line_follow.c -lm -o "$out/$t"
     "$out/$t"
     echo "PASS $t"
 done
