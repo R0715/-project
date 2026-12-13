@@ -404,6 +404,17 @@ static void test_finish_line_all_black(void)
     uart_output[0] = '\0';
     Telemetry_ReportStatus(Control_Status());
     assert(strcmp(uart_output, "STOP FINISH\r\nSTOP GRAY CH1-8=11111111\r\n") == 0);
+
+    /* Real-track 7/8 black (e.g. G=11011111 with CH3 missed) also triggers FINISHED. */
+    start_tracking();
+    set_centered_line();
+    advance(FINISH_ARM_AFTER_MS, true);
+    set_gray(0xFFFFu, (uint16_t)~(1u << 8));
+    advance(FINISH_CONFIRM_MS + SAMPLE_MS, true);
+    assert_braking(FINISHED);
+    uart_output[0] = '\0';
+    Telemetry_ReportStatus(Control_Status());
+    assert(strcmp(uart_output, "STOP FINISH\r\nSTOP GRAY CH1-8=11011111\r\n") == 0);
 }
 
 int main(void)

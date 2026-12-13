@@ -845,11 +845,35 @@ static void test_alignment_brakes_when_line_slips_out_of_view(void)
     ObstacleAvoidance avoidance = { .phase = AVOID_REJOIN, .side = -1 };
     scan(&avoidance, 5u, 800u, 800u, 800u);
     assert(obstacle_avoidance_step(&avoidance, 5u, 0, 0, &contact).action == AVOID_DRIVE);
-    assert(obstacle_avoidance_step(&avoidance, 10u, 0, 0, &contact).action == AVOID_BRAKE);
+    assert(obstacle_avoidance_step(&avoidance, 10u, 0, 0, &contact).action == AVOID_DRIVE);
+    assert(avoidance.phase == AVOID_REJOIN); /* Brief 2-frame ambiguous mark must NOT enter ALIGN! */
+    assert(obstacle_avoidance_step(&avoidance, 15u, 0, 0, &contact).action == AVOID_DRIVE);
+    assert(obstacle_avoidance_step(&avoidance, 20u, 0, 0, &contact).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_ALIGN);
-    assert(obstacle_avoidance_step(&avoidance, 15u, 11, 11, &white).action == AVOID_DRIVE);
-    assert(obstacle_avoidance_step(&avoidance, 20u, 12, 12, &white).action == AVOID_BRAKE);
+    assert(obstacle_avoidance_step(&avoidance, 25u, 11, 11, &white).action == AVOID_DRIVE);
+    assert(obstacle_avoidance_step(&avoidance, 30u, 12, 12, &white).action == AVOID_BRAKE);
     assert(avoidance.phase == AVOID_ALIGN && avoidance.align_stage == 1u);
+
+    /* If ALIGN finishes Stage 1 + Stage 2 over a map character with no real track line,
+     * it must return to AVOID_REJOIN instead of stopping on the character. */
+    uint32_t now = 30u;
+    int32_t l = 12, r = 12;
+    bool returned_to_rejoin = false;
+    for (unsigned i = 0u; i < 300u; ++i) {
+        now += 5u;
+        scan(&avoidance, now, 800u, 800u, 800u);
+        const AvoidanceCommand cmd = obstacle_avoidance_step(&avoidance, now, l, r, &white);
+        if (avoidance.phase == AVOID_REJOIN) {
+            returned_to_rejoin = true;
+            break;
+        }
+        assert(avoidance.phase == AVOID_ALIGN);
+        if (cmd.action == AVOID_DRIVE) {
+            l += cmd.left_pwm > 0 ? 2 : -2;
+            r += cmd.right_pwm > 0 ? 2 : -2;
+        }
+    }
+    assert(returned_to_rejoin && avoidance.dark_floor_retries == 1u);
 }
 
 static void test_intermittent_very_close_echo_delays_resume(void)

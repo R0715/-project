@@ -42,7 +42,7 @@ enum {
     FINISH_ARM_AFTER_MS = 10000,
     FINISH_TRACK_HISTORY_MS = 300,
     FINISH_POST_AVOID_MS = 2500,
-    FINISH_CONFIRM_MS = 30,
+    FINISH_CONFIRM_MS = 10,
     AMBIGUOUS_CONFIRM_MS = 600,
     CONTROL_DEADLINE_MS = 60,
     ENCODER_WINDOW_MS = 20,
@@ -164,6 +164,17 @@ static void check_encoders(uint32_t now)
     previous_left = left;
     previous_right = right;
     last_encoder_ms = now;
+}
+
+static bool finish_bar_seen(uint8_t mask)
+{
+    unsigned count = 0u;
+    for (unsigned ch = 0u; ch < 8u; ++ch) {
+        if ((mask & (1u << ch)) != 0u) {
+            ++count;
+        }
+    }
+    return count >= 7u;
 }
 
 static void start_if_all_black(uint32_t now)
@@ -538,7 +549,7 @@ void Control_Step(uint32_t now)
         avoid_clear &&
         now - drive_started_ms >= FINISH_ARM_AFTER_MS &&
         normal_track_ms >= FINISH_TRACK_HISTORY_MS &&
-        line.black_mask == 0xFFu) {
+        finish_bar_seen(line.black_mask)) {
         if (!finish_pending) {
             finish_pending = true;
             finish_since_ms = now;

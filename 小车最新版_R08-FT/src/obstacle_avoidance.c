@@ -39,22 +39,23 @@ enum {
     CONFIRM_READINGS = 2,
     LEAVE_FRAMES = 3,
     REJOIN_FRAMES = 2,
+    AMBIGUOUS_REJOIN_FRAMES = 4,
     FAST_REJOIN_FRAMES = 3,
     FOLLOW_LIMIT_PWM = 220,
     TURN_PWM = 255,
     PIVOT_MIN_PWM = 215,
     PIVOT_SLOW_ERR_MM = 38,
-    SHIFT_OUT_PWM = 205,
+    SHIFT_OUT_PWM = 230,
     DYNAMIC_PIVOT_PWM = 225,
     DYNAMIC_PIVOT_STEP_MM = 8,
-    DRIVE_PWM = 225,
-    OPEN_PASS_PWM = 230,
+    DRIVE_PWM = 255,
+    OPEN_PASS_PWM = 265,
     OPEN_PASS_FRONT_MM = 400,
     OPEN_PASS_OUTER_MM = 350,
-    REJOIN_PWM = 180,
+    REJOIN_PWM = 235,
     HEADING_PWM_LIMIT = 85,
-    REJOIN_HEADING_PWM_LIMIT = 70,
-    HEADING_GAIN = 6,
+    REJOIN_HEADING_PWM_LIMIT = 85,
+    HEADING_GAIN = 7,
     AVOID_PWM_MAX = 340,
 
     /* V18 dimensions & progressive curve-safe dynamic arc-orbit parameters. */
@@ -92,7 +93,7 @@ enum {
     ALIGN_FAST_LOCK_MM = 50,
     ALIGN_ADVANCE_MM = 76,
     ALIGN_LOST_AFTER_MM = 12,
-    ALIGN_ADVANCE_PWM = 180,
+    ALIGN_ADVANCE_PWM = 220,
     ALIGN_TURN_PWM = 245,
     ALIGN_CONFIRM_FRAMES = 2,
     ALIGN_LOCK_FRAMES = 2,
@@ -730,6 +731,21 @@ static AvoidanceCommand scan_in_place(ObstacleAvoidance *avoidance, const LineFo
     }
 }
 
+static AvoidanceCommand retry_rejoin_from_align(ObstacleAvoidance *avoidance, uint32_t now,
+                                                int32_t left_mm, int32_t right_mm,
+                                                int32_t yaw_adjust_mm)
+{
+    ++avoidance->dark_floor_retries;
+    avoidance->target_yaw_scaled -= (int64_t)avoidance->side * yaw_adjust_mm * YAW_SCALE;
+    avoidance->phase = AVOID_REJOIN;
+    avoidance->phase_ms = now;
+    avoidance->entry_left_mm = left_mm;
+    avoidance->entry_right_mm = right_mm;
+    avoidance->centered_frames = 0u;
+    avoidance->contact_frames = 0u;
+    return brake;
+}
+
 static AvoidanceCommand align_on_line(ObstacleAvoidance *avoidance, const LineFollowResult *line,
                                       uint32_t now, int32_t left_mm, int32_t right_mm)
 {
@@ -773,15 +789,7 @@ static AvoidanceCommand align_on_line(ObstacleAvoidance *avoidance, const LineFo
             if (black_count >= 6u && avoidance->dark_floor_retries < MAX_DARK_FLOOR_RETRIES) {
                 /* Crossed off a white track mat onto a wide dark floor (>60 mm), not a 20 mm tape:
                  * stay in avoidance and curve sharper inward back onto the mat! */
-                ++avoidance->dark_floor_retries;
-                avoidance->target_yaw_scaled -= (int64_t)avoidance->side * 50 * YAW_SCALE;
-                avoidance->phase = AVOID_REJOIN;
-                avoidance->phase_ms = now;
-                avoidance->entry_left_mm = left_mm;
-                avoidance->entry_right_mm = right_mm;
-                avoidance->centered_frames = 0u;
-                avoidance->contact_frames = 0u;
-                return brake;
+                return retry_rejoin_from_align(avoidance, now, left_mm, right_mm, 50);
             }
             avoidance->align_stage = 1u;
             avoidance->align_start_yaw_mm = measured_yaw;
@@ -819,6 +827,11 @@ static AvoidanceCommand align_on_line(ObstacleAvoidance *avoidance, const LineFo
     if (-(int64_t)avoidance->side * (measured_yaw - avoidance->align_start_yaw_mm) >= ALIGN_SWEEP2_MM ||
         (avoidance->rejoin_travel_mm <= CURVE_EXPAND_START_MM &&
          -(int64_t)avoidance->side * measured_yaw > ALIGN_LOCK_YAW_MM)) {
+        if (avoidance->dark_floor_retries < MAX_DARK_FLOOR_RETRIES) {
+            /* Touched a printed map character/mark instead of the real track line: return to
+             * inward REJOIN orbit rather than aborting inside AVOID_ALIGN. */
+            return retry_rejoin_from_align(avoidance, now, left_mm, right_mm, 20);
+        }
         return stop(avoidance, AVOID_LINE_TIMEOUT);
     }
     {
@@ -989,17 +1002,21 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
                 avoidance->centered_frames = 0u;
                 if (!line_contact(line)) {
                     avoidance->contact_frames = 0u;
-                } else if (++avoidance->contact_frames >= REJOIN_FRAMES) {
-                    const int64_t rejoin_mm =
-                        (phase == AVOID_REJOIN && forward_twice_mm > 0) ? forward_twice_mm / 2 : 0;
-                    avoidance->rejoin_travel_mm =
-                        rejoin_mm > UINT16_MAX ? UINT16_MAX : (uint16_t)rejoin_mm;
-                    avoidance->align_stage = 0u;
-                    avoidance->align_entry_ambiguous = line->status == LINE_FOLLOW_AMBIGUOUS;
-                    avoidance->align_start_yaw_mm = measured_yaw;
-                    avoidance->centered_frames = 0u;
-                    avoidance->contact_frames = 0u;
-                    return enter(avoidance, AVOID_ALIGN, now, left_mm, right_mm);
+                } else {
+                    const uint8_t needed =
+                        line->status == LINE_FOLLOW_AMBIGUOUS ? AMBIGUOUS_REJOIN_FRAMES : REJOIN_FRAMES;
+                    if (++avoidance->contact_frames >= needed) {
+                        const int64_t rejoin_mm =
+                            (phase == AVOID_REJOIN && forward_twice_mm > 0) ? forward_twice_mm / 2 : 0;
+                        avoidance->rejoin_travel_mm =
+                            rejoin_mm > UINT16_MAX ? UINT16_MAX : (uint16_t)rejoin_mm;
+                        avoidance->align_stage = 0u;
+                        avoidance->align_entry_ambiguous = line->status == LINE_FOLLOW_AMBIGUOUS;
+                        avoidance->align_start_yaw_mm = measured_yaw;
+                        avoidance->centered_frames = 0u;
+                        avoidance->contact_frames = 0u;
+                        return enter(avoidance, AVOID_ALIGN, now, left_mm, right_mm);
+                    }
                 }
             }
         }
