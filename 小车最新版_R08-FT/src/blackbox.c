@@ -142,7 +142,7 @@ static void blackbox_log(uint32_t now, const ControlStatus *status, bool leaving
         .front_mm = blackbox_range_mm(&avoid->ranges[PA6_SONAR_FRONT], now),
         .right_mm = blackbox_range_mm(&avoid->ranges[PA6_SONAR_RIGHT], now),
         .detail = (uint16_t)(pending_exit | (driven_this_window ? WINDOW_USED : 0u) |
-                             (((unsigned)status->guide_sources & SOURCE_MASK) << SOURCE_SHIFT) |
+                             ((unsigned)(status->guide_sources != 0) << SOURCE_SHIFT) |
                              status->guide_handoffs),
         .enc_left = left,
         .enc_right = right,

@@ -44,6 +44,11 @@ enum {
     FINISH_TRACK_HISTORY_MS = 300,
     FINISH_POST_AVOID_MS = 2500,
     COURSE_BYPASSES = 4,
+    /* Some practice laps omit obstacles. Wheel travel includes the bypass
+     * arcs and is only permission to examine the bar, never a stop trigger. */
+    FINISH_DISTANCE_ARM_MS = 18000,
+    FINISH_MEAN_MM = 7300,
+    FINISH_MIN_WHEEL_MM = 6400,
     FINISH_FINAL_GUARD_MS = 1000,
     FINISH_SWEEP_MS = 60,
     FINISH_APPROACH_PWM = 220,
@@ -81,6 +86,7 @@ static uint32_t finish_since_ms;
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
 static uint32_t last_avoid_end_ms;
 static uint8_t completed_bypasses;
+static bool long_approach;
 static struct {
     uint32_t start_ms, last_ms;
     uint8_t covered, previous;
@@ -99,6 +105,14 @@ static struct {
     uint8_t sources, handoffs;
     int16_t left, right;
 } guide;
+typedef struct {
+    uint16_t sweep, spin;
+    int32_t last_l, last_r;
+    int32_t drift;
+    int8_t direction;
+    bool rotating, acquired;
+} SearchBudget;
+static SearchBudget search;
 static uint32_t vision_after_ms;
 static uint32_t wait_since_ms;
 static uint8_t reacquire_samples;
@@ -116,6 +130,7 @@ static void reset_guide_window(void)
 {
     guide.allowed = false;
     guide.used_in_window = false;
+    search = (SearchBudget){0};
 }
 
 static void guide_handoff(void)
@@ -131,7 +146,7 @@ static void apply_pwm(int16_t left, int16_t right)
     guide.left = left;
     guide.right = right;
     if (guide.allowed && vision.mode == VIS_STEER && (left || right)) {
-        guide.sources = GUIDE_CAMERA;
+        guide.sources |= vision.source;
         guide.used_in_window = true;
     }
 }
@@ -277,6 +292,7 @@ static void start_if_all_black(uint32_t now)
     start_right_counts = previous_right;
     last_avoid_end_ms = 0u;
     completed_bypasses = 0u;
+    long_approach = false;
     finish_sweep.covered = 0u;
 #endif
     last_encoder_ms = SysTick_Millis();
@@ -476,8 +492,26 @@ static bool line_ready_to_track(uint32_t now, bool valid_line)
         } else {
             request_vision(now, PROBE_PWM_PERCENT);
         }
-        if (vision.mode == VIS_STEER) {
-            set_drive_pwm(vision.left, vision.right);
+        if (vision.mode == VIS_STEER && vision.source != GUIDE_CAMERA) {
+            /* Ordinary loss uses the same bounded, sonar-checked recovery
+             * as post-bypass loss. Never pass negative PWM to set_drive_pwm. */
+#if PA6_AVOIDANCE
+            if (now - wait_since_ms >= 300u) {
+                avoidance.phase = AVOID_RESCUE;
+                avoidance.phase_ms = now;
+                avoidance.ordinary_search = true;
+                avoidance.extended_search = false;
+                avoidance.entry_left_mm = avoidance.pose_left_mm;
+                avoidance.entry_right_mm = avoidance.pose_right_mm;
+                avoidance.check = (RejoinCheck){0};
+                avoidance.centered_frames = avoidance.contact_frames = 0;
+                recovery_phase = RECOVERY_IDLE;
+            }
+#endif
+            suspend_vision(now);
+            set_drive_pwm(0, 0);
+        } else if (vision.mode == VIS_STEER) {
+            set_drive_pwm((uint8_t)vision.left, (uint8_t)vision.right);
         } else {
             set_drive_pwm(0u, 0u);
         }
@@ -527,6 +561,61 @@ static bool avoidance_motion_ok(const AvoidanceCommand *command, uint32_t now,
     return true;
 }
 
+/* Independent of RDK timing. Never integrate signed average travel as
+ * angular travel: an ideal differential pivot has zero mean displacement. */
+static const char *search_fault(uint32_t now, int32_t left, int32_t right)
+{
+    if (search.rotating) {
+        int64_t dl = (int64_t)left - search.last_l, dr = (int64_t)right - search.last_r;
+        int64_t turn = dl - dr;
+        if (turn < 0) turn = -turn;
+        if (turn > 32 || dl + dr > 32 || dl + dr < -32) return "ENCODER";
+        search.drift += (int32_t)(dl + dr);
+        uint16_t *sum = search.direction ? &search.spin : &search.sweep;
+        *sum = (uint16_t)(*sum + (unsigned)turn);
+        search.last_l = left;
+        search.last_r = right;
+        /* 147 mm track, ~100 degrees cumulative local, ~356 full with
+         * a small coast allowance. One budget per window, not per packet. */
+        if (search.sweep >= 260 || search.spin >= 914 ||
+            search.drift > 70 || search.drift < -70) return "SCAN_LIMIT";
+    }
+    if (avoidance.extended_search) {
+        if (now - avoidance.phase_ms >= 11000u) return "TIME";
+        for (unsigned i = 0; i < 3; i++) {
+            const AvoidanceRange *r = &avoidance.ranges[i];
+            if (!r->valid || r->blocked || now - r->sample_ms > AVOIDANCE_RANGE_MAX_AGE_MS ||
+                r->raw_mm < 300 || r->mm < 300) return "CLEARANCE";
+        }
+    }
+    return 0;
+}
+
+static void gate_search(uint32_t now, int32_t left, int32_t right)
+{
+    const bool pivot = vision.source == GUIDE_SPIN || vision.source == GUIDE_SWEEP;
+    if (vision.mode != VIS_STEER) return;
+    if (!pivot) {
+        if (avoidance.extended_search) {
+            if (vision.source != GUIDE_CAMERA) { suspend_vision(now); return; }
+            search.acquired = true;
+            search.rotating = false;
+        }
+        return;
+    }
+    const int8_t dir = vision.left > 0 ? 1 : -1;
+    if (search.acquired || (search.direction && (vision.source != GUIDE_SPIN || dir != search.direction)) ||
+        now - avoidance.phase_ms < (vision.source == GUIDE_SPIN ? 1100u : 500u)) {
+        suspend_vision(now);
+        return;
+    }
+    avoidance.extended_search = true;
+    if (vision.source == GUIDE_SPIN) search.direction = dir;
+    search.rotating = true;
+    search.last_l = left;
+    search.last_r = right;
+}
+
 static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_limit)
 {
     check_encoders(now);
@@ -537,7 +626,25 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
     Encoder_GetCounts(&left, &right);
     const int32_t left_mm = travel_mm(left, start_left_counts, encoder_counts_left);
     const int32_t right_mm = travel_mm(right, start_right_counts, encoder_counts_right);
+    if (!long_approach && avoidance.phase == AVOID_FOLLOW &&
+        now - drive_started_ms >= FINISH_DISTANCE_ARM_MS &&
+        left_mm >= FINISH_MIN_WHEEL_MM && right_mm >= FINISH_MIN_WHEEL_MM &&
+        (int64_t)left_mm + right_mm >= 2 * FINISH_MEAN_MM) {
+        long_approach = true;
+    }
+    if (avoidance.phase == AVOID_FOLLOW) {
+        avoidance.pose_left_mm = left_mm;
+        avoidance.pose_right_mm = right_mm;
+    }
     const AvoidancePhase previous_phase = avoidance.phase;
+    const char *fault = previous_phase == AVOID_RESCUE ? search_fault(now, left_mm, right_mm) : 0;
+    if (fault) {
+        avoidance.rescue_exit = fault;
+        avoidance.fault = AVOID_LINE_TIMEOUT;
+        avoidance.phase = AVOID_STOPPED;
+        stop(AVOIDANCE_ERROR);
+        return false;
+    }
     AvoidanceCommand command = obstacle_avoidance_step(&avoidance, now, left_mm, right_mm, &line);
     if ((avoidance.phase == AVOID_RESCUE && previous_phase != AVOID_RESCUE) ||
         (previous_phase == AVOID_FOLLOW && avoidance.phase != AVOID_FOLLOW)) {
@@ -545,6 +652,17 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
     }
     if (command.action == AVOID_REQUEST_VISION) {
         request_vision(now, REJOIN_RESCUE_PERCENT);
+        gate_search(now, left_mm, right_mm);
+        if (avoidance.extended_search) {
+            fault = vision.reason == GUIDE_STALE ? "LINK" : search_fault(now, left_mm, right_mm);
+        }
+        if (fault) {
+            avoidance.rescue_exit = fault;
+            avoidance.fault = AVOID_LINE_TIMEOUT;
+            avoidance.phase = AVOID_STOPPED;
+            stop(AVOIDANCE_ERROR);
+            return false;
+        }
         command = (AvoidanceCommand){
             .action = vision.mode == VIS_STEER ? AVOID_DRIVE : AVOID_BRAKE,
             .left_pwm = (int16_t)(10 * vision.left),
@@ -553,6 +671,10 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
     } else if (command.action == AVOID_DRIVE || command.action == AVOID_BRAKE) {
         suspend_vision(now);
         if (avoidance.missing) vision.reason = GUIDE_BLOCKED;
+        if (avoidance.phase == AVOID_RESCUE && line.black_mask && avoidance.extended_search) {
+            search.acquired = true;
+            search.rotating = false;
+        }
     }
     if (avoidance.phase == AVOID_STOPPED) {
         stop(AVOIDANCE_ERROR);
@@ -578,8 +700,11 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
     if (avoidance_had_control || command.action == AVOID_RESUME_TRACK) {
         if (command.action == AVOID_RESUME_TRACK && avoidance.check.search == AVOID_RESCUE)
             guide_handoff();
-        if (command.action == AVOID_RESUME_TRACK && completed_bypasses < COURSE_BYPASSES)
+        if (command.action == AVOID_RESUME_TRACK && !avoidance.ordinary_search &&
+            completed_bypasses < COURSE_BYPASSES)
             ++completed_bypasses;
+        if (avoidance.ordinary_search) avoidance.post_bypass = false;
+        avoidance.ordinary_search = avoidance.extended_search = false;
         finish_sweep.covered = 0u;
         Control_Init();
         last_avoid_end_ms = now;
@@ -657,8 +782,9 @@ void Control_Step(uint32_t now)
                         normal_track_ms >= FINISH_TRACK_HISTORY_MS;
     bool bar = width >= 7u;
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
-    const bool final_leg = completed_bypasses >= COURSE_BYPASSES;
-    const unsigned guard = final_leg ? FINISH_FINAL_GUARD_MS : FINISH_POST_AVOID_MS;
+    const bool all_bypassed = completed_bypasses >= COURSE_BYPASSES;
+    const bool final_leg = all_bypassed || long_approach;
+    const unsigned guard = all_bypassed ? FINISH_FINAL_GUARD_MS : FINISH_POST_AVOID_MS;
     finish_ready = finish_ready && (last_avoid_end_ms == 0u || now - last_avoid_end_ms >= guard) &&
                    (recovery_phase == RECOVERY_IDLE || final_leg);
     if (final_leg && finish_ready) {
@@ -781,8 +907,9 @@ ControlStatus Control_Status(void)
         .guide_reason = line.black_mask && vision.reason == GUIDE_IDLE ? GUIDE_GRAY : vision.reason,
         .guide_sources = guide.sources, .guide_handoffs = guide.handoffs,
         .pwm_left = driving ? guide.left : 0, .pwm_right = driving ? guide.right : 0,
-        .guide_active = acting ? GUIDE_CAMERA : 0u,
-        .guide_left = acting ? vision.left : 0u, .guide_right = acting ? vision.right : 0u,
+        .guide_active = acting ? vision.source : 0u,
+        .scan_mm = search.direction ? search.spin : search.sweep,
+        .guide_left = acting ? vision.left : 0, .guide_right = acting ? vision.right : 0,
         .guide_seq = vision.seq,
         .black_mask = line.black_mask, .stopped_mask = stopped_black_mask,
         .line_status = line.status,

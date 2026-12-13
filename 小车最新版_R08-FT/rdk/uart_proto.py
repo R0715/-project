@@ -23,6 +23,7 @@ OBS_CENTER = 3
 FLAG_FINISH_LINE = 1 << 0
 FLAG_CURVE_AHEAD = 1 << 1
 FLAG_LINE_VALID = 1 << 2
+MEMORY, MAP, SWEEP, SPIN = 8, 16, 32, 64
 
 OFFSET_INVALID = 127
 
@@ -35,6 +36,7 @@ class VisionDecision:
     finish_line: bool = False   # 近景检测到终点横线
     curve_ahead: bool = False   # 远景检测到明显弯道
     line_valid: bool = False    # 当前视野是否稳定检测到黑线
+    source: int = 0
 
 
 def _clamp_int(val: int, low: int, high: int) -> int:
@@ -54,6 +56,10 @@ def pack_vision_frame(decision: VisionDecision, seq: int) -> bytes:
         flags |= FLAG_FINISH_LINE
     if decision.curve_ahead:
         flags |= FLAG_CURVE_AHEAD
+    if decision.source:
+        if decision.line_valid or decision.source not in (MEMORY, MAP, SWEEP, SPIN):
+            raise ValueError("ambiguous guide source")
+        flags |= decision.source
     if decision.line_valid:
         flags |= FLAG_LINE_VALID
 
@@ -80,7 +86,7 @@ def unpack_vision_frame(raw: bytes) -> Optional[tuple[VisionDecision, int]]:
         line_offset=offset,
         finish_line=bool(flags & FLAG_FINISH_LINE),
         curve_ahead=bool(flags & FLAG_CURVE_AHEAD),
-        line_valid=bool(flags & FLAG_LINE_VALID),
+        line_valid=bool(flags & FLAG_LINE_VALID), source=flags & 0xF8,
     )
     return decision, seq_u8
 
@@ -116,13 +122,15 @@ class VisionUartSender:
             buf = bytearray()
             while not self._rx_stop.is_set() and self.ser is not None:
                 try:
-                    chunk = self.ser.read(256)
+                    chunk = self.ser.read(min(512, self.ser.in_waiting or 1))
                 except Exception:
                     if self._rx_stop.is_set():
                         break
                     continue
                 if not chunk:
                     continue
+                if len(buf) > 1024:
+                    buf.clear()
                 buf.extend(chunk)
                 while b"\n" in buf:
                     raw_line, _, rest = buf.partition(b"\n")

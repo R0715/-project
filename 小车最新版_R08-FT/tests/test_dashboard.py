@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "rdk"))
 from mjpeg_server import MjpegStreamServer
 from analyze_rescue import analyze
+from navigation import Nav, Navigator
 
 
 class DashboardTest(unittest.TestCase):
@@ -33,7 +34,7 @@ int main(int argc, char **argv) {
     print_trace = true;
     reach_rescue();
     if (!strcmp(argv[1], "timeout")) {
-        advance(2100);
+        advance(4100);
     } else {
         if (strcmp(argv[1], "gray")) {
             for (unsigned i = 100; i < 130; ++i) publish((uint8_t)i, -31, VISION_FLAG_LINE_VALID);
@@ -50,11 +51,22 @@ int main(int argc, char **argv) {
     def play(self, scenario):
         rows = subprocess.check_output([str(self.trace), scenario], text=True).splitlines()
         dash = MjpegStreamServer()
+        dash.navigator = Navigator()
+        count = 0
         snapshots = []
         for row in rows:
+            if row.startswith("NAV2"):
+                n = Nav.parse(row)
+                self.assertIsNotNone(n,row)
+                dash.navigator.receive(row,n.ms/1000)
+                count += 1
+            else:
+                dash.navigator.receive(row)
             dash.push_stm32_line(row)
             if row.startswith("DRIVE "):
                 snapshots.append(json.loads(dash.get_telemetry_json())["stm32"])
+        self.assertGreater(count,40)
+        self.assertTrue(dash.navigator.anchored)
         episode, = analyze(rows)
         return snapshots, json.loads(dash.get_telemetry_json())["stm32"], episode
 
@@ -71,6 +83,15 @@ int main(int argc, char **argv) {
         self.assertFalse(any(s["owner"] == "LIVE" for s in samples))
         self.assertFalse(e.guided_at)
         self.assertEqual((end["used"], end["handoffs"], end["result"]), (0, 0, "LOCAL"))
+
+    def test_fault_report_only_once(self):
+        trace = subprocess.check_output([str(self.trace),"timeout"],text=True)
+        self.assertEqual(trace.count("STOP AVOIDANCE"),1)
+        tail = trace.split("STOP AVOIDANCE")[1].strip().splitlines()
+        self.assertTrue(tail[0].startswith("STOP GRAY"))
+        self.assertTrue(tail[1].startswith("AVOID=STOPPED FAULT=LINE_TIMEOUT"))
+        self.assertEqual(len(tail),3)
+        self.assertTrue(tail[-1].startswith("VIS="))
 
     def test_timeout(self):
         _, end, e = self.play("timeout")

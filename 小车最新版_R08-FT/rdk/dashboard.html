@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>丝路 · R08 实车观测台</title><link rel="stylesheet" href="/map.css"><script defer src="/map.js"></script></head>
+<body>
+<header><div class="bar"><svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+<rect width="40" height="40" rx="12" fill="#5de0bf"/><path d="M9 28 C28 28 7 11 27 11l-4 -4m4 4-4 5" fill="none" stroke="#0d3033" stroke-width="3.2" stroke-linecap="round"/><circle cx="10" cy="28" r="3" fill="#0d3033"/></svg>
+<h1>丝路观测台</h1><small>R08-FT　/　RDK X5</small><span class="push" id="link">连接中</span><span id="mode">只读</span></div></header>
+<main>
+<div class="toolbar">
+<div class="tabs"><button id="live" class="selected">实时</button><button id="history">行车回放</button></div>
+<span class="push" id="rec"></span><span id="time"></span>
+</div>
+<section id="modePanel">
+<div role="group" aria-label="运行模式" class="tabs">
+<button id="observeMode" aria-pressed="false" disabled>观察模式</button>
+<button id="visionMode" aria-pressed="false" disabled>视觉模式</button>
+</div>
+<span id="modeHint" role="status">读取车辆状态中</span>
+<small>观察只记录，视觉仅在底层丢线求援时辅助回线</small>
+</section>
+<section id="playback" hidden>
+<div class="toolbar"><select id="runs" aria-label="选择趟次"></select><select id="events" aria-label="跳至事件"></select><button id="prev">上一帧</button><button id="play">播放</button><button id="next">下一帧</button>
+<label><input type="checkbox" checked id="marks">识别标注</label>
+<select id="speed" aria-label="回放速度"><option value=".25">0.25×</option><option value=".5">0.5×</option><option selected value="1">1×</option><option value="2">2×</option></select>
+<input id="seek" type="range" min="0" value="0" aria-label="时间轴"><span id="elapsed"></span></div><p id="summary"></p></section>
+<section id="geo">
+<div class="title"><h2>赛道定位</h2><span id="stage"></span><span class="push" id="quality"></span>
+<button id="zoom">局部 · 车头向上</button><button id="collapse">收起</button></div>
+<div id="plot"><canvas id="map" aria-label="西安到罗马赛道图"></canvas><div id="layers"></div></div>
+<div class="stats" id="stats"></div>
+</section>
+<div class="split">
+<section><div class="title"><h2>车载视角</h2><span class="push" id="fps"></span></div>
+<div class="frame"><img id="cam" alt="相机预览"><canvas id="film" hidden></canvas><span id="empty">等待画面</span></div>
+<div id="channels" title="CH1 在左"></div><div id="view" class="stats"></div></section>
+<section><div class="title"><h2>控制与交接</h2><span id="authority" class="push"></span></div>
+<div id="metrics"></div>
+<details open><summary>事件日志</summary><div class="toolbar"><button id="pause">暂停滚动</button><button id="clean">清屏</button></div><pre id="logs"></pre></details>
+</section></div>
+<footer>6200 × 2000 mm　·　位置为估计值　·　回放只读，图层开关不改变车辆行为</footer>
+</main></body></html>

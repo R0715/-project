@@ -57,6 +57,10 @@ typedef struct {
     uint32_t stripe_ms, grace_ms;
     int32_t grace_left, grace_right;
     bool stripe_seen, grace, grace_expired;
+    bool early, converged, suppress;
+    uint16_t best_offset;
+    int32_t reject_left, reject_right;
+    uint32_t reject_ms;
     const char *verify_exit;
     int32_t start_left, start_right;
     int32_t band_left, band_right;
@@ -119,6 +123,7 @@ typedef struct {
     bool has_follow_pose;
     bool post_bypass;
     bool post_bypass_side_clear;
+    bool extended_search, ordinary_search;
 } ObstacleAvoidance;
 
 /* Zero-initialize or reset once before enabling motion. */

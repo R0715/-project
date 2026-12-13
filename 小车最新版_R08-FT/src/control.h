@@ -27,7 +27,9 @@ typedef struct {
     RecoveryPhase recovery;
     VisionMode vision;
     uint8_t guide_sources, guide_handoffs; /* Cumulative for this run. */
-    uint8_t guide_active, guide_left, guide_right, guide_seq;
+    uint8_t guide_active, guide_seq;
+    int8_t guide_left, guide_right;
+    uint16_t scan_mm;
     int16_t pwm_left, pwm_right; /* Signed motor commands, per mille. */
     bool guide_allowed;
     GuideReason guide_reason;

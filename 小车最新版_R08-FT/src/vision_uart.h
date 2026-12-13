@@ -20,7 +20,9 @@ typedef enum {
 enum {
     VISION_FLAG_FINISH_LINE = (1u << 0),
     VISION_FLAG_CURVE_AHEAD = (1u << 1),
-    VISION_FLAG_LINE_VALID  = (1u << 2)
+    VISION_FLAG_LINE_VALID  = (1u << 2),
+    VISION_FLAG_MEMORY = 8, VISION_FLAG_MAP = 16,
+    VISION_FLAG_SWEEP = 32, VISION_FLAG_SPIN = 64
 };
 
 typedef struct {

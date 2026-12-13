@@ -25,7 +25,7 @@ def analyze(lines, since=1):
         if n < since:
             continue
         line = raw.rsplit("[STM32]", 1)[-1].strip()
-        if line.startswith(("BB ", "BB:", "DRIVE ", "[")) or not line:
+        if line.startswith(("BB ", "BB:", "DRIVE ", "NAV2 ", "[")) or not line:
             continue
         head = line.split(maxsplit=1)[0]
         if line.startswith(("SONAR AVOIDANCE", "R08-FT CORNER LINE", "WAIT ALL_BLACK",
@@ -36,7 +36,7 @@ def analyze(lines, since=1):
             continue
 
         if line in ("WAIT_LINE", "VISION_GUIDE") or head in (
-                "AVOID=RESCUE", "GUIDE=HOLD", "GUIDE=LIVE"):
+                "AVOID=RESCUE", "GUIDE=HOLD", "GUIDE=LIVE", "GUIDE=MEM", "GUIDE=MAP", "GUIDE=SWEEP", "GUIDE=SPIN"):
             if not event:
                 event = Episode(n, n)
             tracked = False
@@ -46,12 +46,12 @@ def analyze(lines, since=1):
         if line == "VISION_GUIDE":
             event.guided_at = event.guided_at or n
         elif head.startswith("GUIDE="):
-            fields = dict(re.findall(r"(\w+)=([\w,]+)", line))
+            fields = dict(re.findall(r"(\w+)=([\w,-]+)", line))
             reason = fields.get("WHY")
             if reason and reason not in ("IDLE", "LOCKED"):
                 event.reason = reason
-            pwm = re.fullmatch(r"(\d{1,3}),(\d{1,3})", fields.get("PWM", ""))
-            if head == "GUIDE=LIVE" and pwm and max(map(int, pwm.groups())):
+            pwm = re.fullmatch(r"(-?\d{1,3}),(-?\d{1,3})", fields.get("PWM", ""))
+            if head in ("GUIDE=LIVE","GUIDE=MAP","GUIDE=MEM","GUIDE=SWEEP","GUIDE=SPIN") and pwm and any(map(int, pwm.groups())):
                 event.pwm_sources.add(fields["GUIDE"])
                 event.guided_at = event.guided_at or n
             if head in ("GUIDE=HANDOFF", "GUIDE=STOP"):

@@ -534,8 +534,39 @@ static void test_transverse(void)
     }
 }
 
+static void test_early_pass(void)
+{
+    for (int side=-1;side<=1;side+=2) {
+        Run r = start(AVOID_PASS,side);
+        r.a.entry_yaw_mm = -side*12;
+        r.a.orbit_arc_twice_mm = 420;
+        for (int k=0;k<15;k++) tick(&r,0x18,0);
+        assert(r.a.phase==AVOID_VERIFY && r.a.check.early);
+        for (int k=0;k<14;k++) tick(&r,0x18,1);
+        Run stroke=r, straight=r;
+        for (int k=0;k<36;k++) tick(&straight,0x18,1);
+        assert(straight.a.phase==AVOID_VERIFY); /* 50 mm isolated stroke */
+        Run real=straight;
+        for (int k=0;k<6;k++) tick(&real,0x18,1);
+        assert(real.a.phase==AVOID_FOLLOW);
+        for (int k=0;k<6;k++) tick(&straight,0,1);
+        assert(straight.a.phase==AVOID_PASS && straight.a.check.suppress);
+        for (int k=0;k<6;k++) tick(&r,0x60,1);
+        assert(r.a.check.correcting);
+        for (int k=0;k<5;k++) sample(&r,0x60,2,0,5,900);
+        for (int k=0;k<31;k++) tick(&r,0x18,1);
+        assert(r.a.phase==AVOID_FOLLOW && r.a.check.converged);
+        for (int k=0;k<6;k++) tick(&stroke,0x60,1);
+        tick(&stroke,0xc0,1);
+        assert(stroke.a.phase==AVOID_PASS && stroke.a.check.suppress);
+        for (int k=0;k<12;k++) tick(&stroke,0x60,1);
+        assert(stroke.a.phase!=AVOID_VERIFY && stroke.a.phase!=AVOID_ALIGN);
+    }
+}
+
 int main(void)
 {
+    test_early_pass();
     test_check_reason();
     test_split_and_jump();
     test_rollback();

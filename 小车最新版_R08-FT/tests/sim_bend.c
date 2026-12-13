@@ -33,6 +33,10 @@ typedef struct {
     int end; /* 0: uninterrupted track. Otherwise rectangle y in [-20, end]. */
 } Case;
 
+/* --pass starts at 220 mm orbit travel with a small outward heading,
+ * so the PASS state survives long enough for the first centered dwell. */
+static bool early_pass;
+
 static const char *attempt(const Case *c)
 {
     /* Start in REJOIN with a small residual steering target, no wheel
@@ -43,6 +47,11 @@ static const char *attempt(const Case *c)
         .pose_left_mm = 20, .pose_right_mm = 20, .side = (int8_t)c->side,
         .target_yaw_scaled = c->side * 10000,
     };
+    if (early_pass) {
+        a.phase = AVOID_PASS;
+        a.orbit_arc_twice_mm = 440;
+        a.entry_yaw_mm = -c->side*12;
+    }
     LineFollowState state = {0};
     LineFollowConfig cfg = line_follow_default_config(false, true);
     cfg.search_timeout_ms = 0;
@@ -121,10 +130,14 @@ static void sweep(const char *profile, int end, bool details)
 
 int main(int argc, char **argv)
 {
-    const bool details = argc == 2 && !strcmp(argv[1], "--cases");
-    if (argc > 1 && !details) {
-        fprintf(stderr, "usage: %s [--cases]\n", argv[0]);
-        return 1;
+    bool details = false;
+    for (int i=1;i<argc;i++) {
+        if (!strcmp(argv[i], "--cases")) details = true;
+        else if (!strcmp(argv[i], "--pass")) early_pass = true;
+        else {
+            fprintf(stderr, "usage: %s [--cases] [--pass]\n", argv[0]);
+            return 1;
+        }
     }
     sweep("track", 0, details);
     sweep("stroke10", 10, details);

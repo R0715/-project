@@ -1,5 +1,9 @@
 #include "obstacle_avoidance.h"
 
+#ifndef EARLY_PASS_LOCK
+#define EARLY_PASS_LOCK 1
+#endif
+
 enum {
     FRONT_TRIGGER_MM = 230,
     SIDE_TRIGGER_MM = 160,
@@ -56,6 +60,7 @@ enum {
     VERIFY_SETTLE_MAX_MS = 100, /* Wait up to 100 ms for a -215 PWM wheel to stop before failing. */
     VERIFY_PWM = 220, /* Match ALIGN_ADVANCE_PWM so real mat rolling does not stall during 30 mm verify. */
     VERIFY_DISTANCE_MM = 30,
+    PASS_STRIPE_MM = 56, /* Early PASS can cross printed artwork before the track. */
     VERIFY_EXTRA_MM = 20,
     VERIFY_EXTRA_MS = 200,
     VERIFY_TURN_YAW_MM = 8, /* ~3 degrees of measured steering in the stripe direction. */
@@ -665,6 +670,14 @@ static AvoidanceCommand resume_search(ObstacleAvoidance *a, uint32_t now)
         a->target_yaw_scaled =
             ((int64_t)a->pose_left_mm - a->pose_right_mm - a->entry_yaw_mm) * YAW_SCALE;
     }
+    if (EARLY_PASS_LOCK && a->check.search == AVOID_PASS && a->phase == AVOID_VERIFY) {
+        /* Keep the pre-contact arc and its clock. Do not relock on the
+         * same stroke while the bar is still sweeping across it. */
+        a->check.suppress = true;
+        a->check.reject_ms = now;
+        a->check.reject_left = a->pose_left_mm;
+        a->check.reject_right = a->pose_right_mm;
+    }
     a->phase = a->check.search;
     a->phase_ms = a->check.search_ms;
     a->entry_left_mm = a->check.search_left;
@@ -683,6 +696,10 @@ static AvoidanceCommand begin_verify(ObstacleAvoidance *a, const LineFollowResul
     if (a->phase != AVOID_ALIGN) remember_search(a);
     RejoinCheck *c = &a->check;
     c->correcting = c->turned = false;
+    c->early = EARLY_PASS_LOCK && c->search == AVOID_PASS && a->left_line &&
+               a->orbit_arc_twice_mm >= 2 * (MIN_REACQUIRE_ARC_MM + 40);
+    c->converged = false;
+    c->best_offset = 0;
     c->saw_gap = false;
     c->verify_exit = "STOP";
     c->gap = false;
@@ -780,7 +797,13 @@ static AvoidanceCommand verify_stripe(ObstacleAvoidance *a, const LineFollowResu
     if (change < -VERIFY_JUMP_MM || change > VERIFY_JUMP_MM)
         return reject_verify(a, now, "JUMP");
     const float offset = line->error_mm < 0 ? -line->error_mm : line->error_mm;
-    const bool can_correct = (c->search == AVOID_REJOIN || c->search == AVOID_RESCUE) &&
+    /* Early PASS must have cleared both sides and made a continuous
+     * approach. A single lateral sweep is not a confirmed curve. */
+    const bool clear_pass = c->early && c->travel_twice >= 24 &&
+        effective_range_mm(&a->ranges[inner]) > DRIVE_OUTER_CLEARANCE_MM &&
+        !a->ranges[inner].blocked && !a->ranges[outer].blocked;
+    if (c->early && c->correcting && !clear_pass) return reject_verify(a, now, "RANGE");
+    const bool can_correct = (c->search == AVOID_REJOIN || c->search == AVOID_RESCUE || clear_pass) &&
                              !c->saw_gap && c->travel_twice >= 2 * VERIFY_EDGE_MIN_MM;
     if (offset > 30.0f) {
         /* A lone extreme sensor needs a preceding hit at the same edge. */
@@ -797,6 +820,8 @@ static AvoidanceCommand verify_stripe(ObstacleAvoidance *a, const LineFollowResu
                            c->travel_twice >= 2 * VERIFY_DISTANCE_MM)) {
         if (!can_correct) return reject_verify(a, now, "OFFSET");
         if (!c->correcting || c->correction_side != dir) {
+            if (c->early && c->correcting) return reject_verify(a, now, "OFFSET");
+            c->best_offset = (uint16_t)offset;
             c->correction_side = dir;
             c->correction_yaw_mm = yaw;
         }
@@ -806,7 +831,7 @@ static AvoidanceCommand verify_stripe(ObstacleAvoidance *a, const LineFollowResu
         }
         a->centered_frames = 0u;
     }
-    unsigned required_mm = VERIFY_DISTANCE_MM;
+    unsigned required_mm = c->early ? PASS_STRIPE_MM : VERIFY_DISTANCE_MM;
     if (c->correcting) {
         /* A continuously visible stripe and actual yaw toward it may justify
          * finishing a bend. No movement, wrong yaw or switching sides cannot
@@ -815,9 +840,16 @@ static AvoidanceCommand verify_stripe(ObstacleAvoidance *a, const LineFollowResu
         /* A turn can sweep across a long isolated stroke. Demand more
          * continuous tape before declaring a successful rolling lock. */
         if (turning) c->turned = true;
-        if (c->turned) required_mm = VERIFY_TURN_MIN_MM;
-        const unsigned limit_mm = turning ? VERIFY_TURN_TOTAL_MM : VERIFY_DISTANCE_MM + VERIFY_EXTRA_MM;
-        const unsigned limit_ms = turning ? VERIFY_TURN_MS : VERIFY_EXTRA_MS;
+        if (c->early) {
+            if (turning && offset + 6.0f <= (float)c->best_offset) c->converged = true;
+            if (!c->converged && (offset > (float)c->best_offset + 6.0f ||
+                                  now - c->correction_ms >= 160u))
+                return reject_verify(a, now, "OFFSET");
+        }
+        if (c->turned && !c->early) required_mm = VERIFY_TURN_MIN_MM;
+        const unsigned limit_mm = turning && (!c->early || c->converged) ? VERIFY_TURN_TOTAL_MM :
+            (c->early ? PASS_STRIPE_MM : VERIFY_DISTANCE_MM) + VERIFY_EXTRA_MM;
+        const unsigned limit_ms = turning && (!c->early || c->converged) ? VERIFY_TURN_MS : VERIFY_EXTRA_MS;
         if (c->travel_twice >= 2 * limit_mm || now - c->correction_ms >= limit_ms)
             return reject_verify(a, now, "LIMIT");
     }
@@ -828,7 +860,7 @@ static AvoidanceCommand verify_stripe(ObstacleAvoidance *a, const LineFollowResu
                                  (int64_t)right - c->start_right >= VERIFY_DISTANCE_MM / 2;
         if (!both_rolled && (!c->correcting || left <= c->start_left || right <= c->start_right))
             return reject_verify(a, now, "WHEEL");
-        if (both_rolled && offset <= 18.0f && (!c->correcting || ++a->centered_frames >= 2u) &&
+        if (both_rolled && (!c->early || !c->correcting || c->converged) && offset <= 18.0f && (!c->correcting || ++a->centered_frames >= 2u) &&
             c->travel_twice >= 2u * required_mm) {
             c->verify_exit = "OK";
             (void)enter(a, AVOID_FOLLOW, now, left, right);
@@ -1237,13 +1269,14 @@ static AvoidanceCommand rescue_step(ObstacleAvoidance *a, const LineFollowResult
     if (a->phase == AVOID_VERIFY) return verify_stripe(a, line, now, left, right);
 
     const uint32_t elapsed = now - a->phase_ms;
-    const bool expired = elapsed >= RESCUE_LIMIT_MS ||
+    const uint32_t budget = a->extended_search ? 11000u : RESCUE_LIMIT_MS;
+    const bool expired = elapsed >= budget ||
         (int64_t)left - a->entry_left_mm + right - a->entry_right_mm >= 2 * RESCUE_LIMIT_MM;
     /* No more driving at the limit. Allow a centered stripe already being
      * confirmed under brake to finish its dwell, then verify without vision. */
-    if (expired && (!a->centered_frames || elapsed >= RESCUE_LIMIT_MS + CENTER_MIN_MS ||
+    if (expired && (!a->centered_frames || elapsed >= budget + CENTER_MIN_MS ||
                     !narrow_stripe(line) || line->error_mm < -18.0f || line->error_mm > 18.0f)) {
-        a->rescue_exit = elapsed >= RESCUE_LIMIT_MS ? "TIME" : "DISTANCE";
+        a->rescue_exit = elapsed >= budget ? "TIME" : "DISTANCE";
         return stop(a, AVOID_LINE_TIMEOUT);
     }
 
@@ -1289,6 +1322,7 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
             }
             avoidance->centered_frames = avoidance->contact_frames = 0u;
             avoidance->align_stage = 0u;
+            avoidance->ordinary_search = avoidance->extended_search = false;
             return enter(avoidance, AVOID_RESCUE, now, left_mm, right_mm);
         }
     }
@@ -1417,7 +1451,11 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
         const bool can_reacquire =
             phase == AVOID_REJOIN ||
             (avoidance->left_line && avoidance->orbit_arc_twice_mm >= 2 * MIN_REACQUIRE_ARC_MM);
-        if (can_reacquire) {
+        RejoinCheck *gate = &avoidance->check;
+        if (gate->suppress && (!line->black_mask || now - gate->reject_ms >= 180u ||
+            (int64_t)left_mm - gate->reject_left + right_mm - gate->reject_right >= 60))
+            gate->suppress = false;
+        if (can_reacquire && !gate->suppress) {
             RejoinCheck *c = &avoidance->check;
             const unsigned count = count_black_channels(line->black_mask);
             const bool forward = measured_yaw >= -REJOIN_FORWARD_YAW_MM &&
@@ -1529,7 +1567,8 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
                                inner_clear >= OBSTACLE_HUG_CLEAR_MM;
         /* Slow on a plausible edge contact before ALIGN. Preserve the
          * original fast path for an already centered stripe. A split mask cannot hold us here. */
-        if (phase == AVOID_REJOIN && avoidance->contact_frames && narrow_stripe(line))
+        if ((phase == AVOID_REJOIN || (EARLY_PASS_LOCK && phase == AVOID_PASS)) &&
+            avoidance->contact_frames && narrow_stripe(line))
             return hold_heading(CONTACT_PWM, target_yaw_mm - measured_yaw, 30);
         const int16_t pwm = avoidance->phase == AVOID_REJOIN ? REJOIN_PWM :
                             (open_pass ? OPEN_PASS_PWM : DRIVE_PWM);
