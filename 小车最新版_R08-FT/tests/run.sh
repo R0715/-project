@@ -14,7 +14,7 @@ for opt in -DMOTOR_PINOUT=1 -DMOTOR_PINOUT=2 -DCH1_IS_LEFT=0; do
     fi
 done
 echo "PASS R08-FT pinout guards"
-for t in auto integrated line_follow obstacle_avoidance rejoin vision_uart pwm pin_check; do
+for t in auto integrated line_follow obstacle_avoidance rejoin vision_uart pwm pin_check blackbox; do
     opts=""
     case $t in
         auto) opts="src/vision_recovery.c" ;;

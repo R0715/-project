@@ -1,7 +1,7 @@
 #include "debug_uart.h"
 #include "stm32f1xx.h"
 
-enum { TX_RING_SIZE = 256u };
+enum { TX_RING_SIZE = 1024u };
 
 static char tx_ring[TX_RING_SIZE];
 static uint16_t tx_head;

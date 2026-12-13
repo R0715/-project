@@ -471,6 +471,8 @@ class VisionTracker:
             finish_seg=finish_seg,
         )
 
+        # Preview only. Never feed the estimated direction into steering.
+        self.ahead = "unknown"
         line_valid = len(pts_small) >= 2
         ref_x = small_w // 2
         curve_ahead = False
@@ -484,6 +486,9 @@ class VisionTracker:
 
             bot_x, bot_y = pts_small[0]
             top_x, top_y = pts_small[-1]
+            if bot_y - top_y >= 40 and not finish_line:
+                delta = top_x - bot_x
+                self.ahead = "left" if delta < -18 else "right" if delta > 18 else "straight"
             dx = abs(top_x - bot_x)
             dy = max(1, abs(bot_y - top_y))
             if dx >= self.curve_delta_small or (len(pts_small) >= 3 and (dx / float(dy)) >= 0.60):
@@ -590,6 +595,8 @@ def main() -> None:
     parser.add_argument("--preview-port", type=int, default=0, help="开启标注画面 MJPEG 预览端口（如 8080）")
     parser.add_argument("--print-stm32", action="store_true", help="将从串口收到的 STM32 回传日志同步打印到终端")
     args = parser.parse_args()
+    if args.video and args.serial.lower() not in ("", "none"):
+        parser.error("离线视频禁止发送到小车串口")
 
     cap: Optional[cv2.VideoCapture] = None
     if args.video:
@@ -641,7 +648,7 @@ def main() -> None:
                     streamer.update_vision_status({
                         "fps": 0.0,
                         "dt_ms": 0.0,
-                        "valid": 0,
+                        "valid": 0, "tx": False, "camera": False,
                         "off": OFFSET_INVALID,
                         "obs": OBS_NONE,
                         "curve": 0,
@@ -689,7 +696,9 @@ def main() -> None:
                 streamer.update_vision_status({
                     "fps": fps_ema,
                     "dt_ms": dt_ms,
-                    "valid": int(decision.line_valid),
+                    "valid": int(decision.line_valid), "camera": True,
+                    "tx": sender.ser is not None, "seq": frame_bytes[6],
+                    "ahead": tracker.ahead, "speed": decision.speed_hint,
                     "off": int(decision.line_offset),
                     "obs": int(decision.obs_side),
                     "curve": int(decision.curve_ahead),

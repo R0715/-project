@@ -93,6 +93,12 @@ static bool ambiguous_pending;
 static uint32_t ambiguous_since_ms;
 static RecoveryPhase recovery_phase;
 static VisionRecovery vision;
+/* Diagnostic state only. No RDK input is used outside the existing gate. */
+static struct {
+    bool allowed, used_in_window;
+    uint8_t sources, handoffs;
+    int16_t left, right;
+} guide;
 static uint32_t vision_after_ms;
 static uint32_t wait_since_ms;
 static uint8_t reacquire_samples;
@@ -105,6 +111,30 @@ static LineFollowConfig config;
 static LineFollowState line_state;
 static LineFollowResult line;
 static CornerState corner;
+
+static void reset_guide_window(void)
+{
+    guide.allowed = false;
+    guide.used_in_window = false;
+}
+
+static void guide_handoff(void)
+{
+    if (guide.used_in_window && guide.handoffs < UINT8_MAX) ++guide.handoffs;
+    reset_guide_window();
+}
+
+/* Called inside the existing interrupt mask, after checking DRIVING. */
+static void apply_pwm(int16_t left, int16_t right)
+{
+    Motor_SetPWM(left, right);
+    guide.left = left;
+    guide.right = right;
+    if (guide.allowed && vision.mode == VIS_STEER && (left || right)) {
+        guide.sources = GUIDE_CAMERA;
+        guide.used_in_window = true;
+    }
+}
 
 static void stop(RunState fault)
 {
@@ -146,6 +176,7 @@ void Control_Init(void)
     ambiguous_pending = false;
     recovery_phase = RECOVERY_IDLE;
     vision = (VisionRecovery){0};
+    reset_guide_window();
     reacquire_samples = 0;
     normal_track_ms = 0u;
     finish_pending = false;
@@ -250,6 +281,8 @@ static void start_if_all_black(uint32_t now)
 #endif
     last_encoder_ms = SysTick_Millis();
     drive_started_ms = last_control_ms;
+    guide.sources = guide.handoffs = 0u;
+    reset_guide_window();
     left_start_bar = false;
     normal_track_ms = 0u;
     finish_pending = false;
@@ -340,7 +373,7 @@ static void set_drive_pwm(uint8_t left, uint8_t right)
     const uint32_t mask = __get_PRIMASK();
     __disable_irq();
     if (run_state == DRIVING) {
-        Motor_SetPWM((int16_t)(left * 10), (int16_t)(right * 10));
+        apply_pwm((int16_t)(left * 10), (int16_t)(right * 10));
         last_left_percent = left;
         last_right_percent = right;
     }
@@ -369,12 +402,14 @@ static void begin_probe(void)
 
 static void suspend_vision(uint32_t now)
 {
+    guide.allowed = false;
     vision = (VisionRecovery){0};
     vision_after_ms = now;
 }
 
 static void request_vision(uint32_t now, uint8_t limit)
 {
+    guide.allowed = true;
     VisionSnapshot snap;
     VisionUart_GetSnapshot(&snap);
     VisionRecovery_Step(&vision, &snap, now, vision_after_ms, limit);
@@ -410,6 +445,7 @@ static bool line_ready_to_track(uint32_t now, bool valid_line)
     if (!valid_line) {
         reacquire_samples = 0;
     } else if (++reacquire_samples >= REACQUIRE_SAMPLES) {
+        guide_handoff();
         recovery_phase = RECOVERY_IDLE;
         vision = (VisionRecovery){0};
         white_pending = false;
@@ -424,6 +460,7 @@ static bool line_ready_to_track(uint32_t now, bool valid_line)
         begin_probe();
     } else if (wait_ms != 0u && recovery_phase == RECOVERY_PROBE && elapsed >= confirm_ms + probe_ms) {
         recovery_phase = RECOVERY_WAIT;
+        reset_guide_window();
         suspend_vision(now);
         wait_since_ms = now;
         set_drive_pwm(0, 0);
@@ -500,7 +537,12 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
     Encoder_GetCounts(&left, &right);
     const int32_t left_mm = travel_mm(left, start_left_counts, encoder_counts_left);
     const int32_t right_mm = travel_mm(right, start_right_counts, encoder_counts_right);
+    const AvoidancePhase previous_phase = avoidance.phase;
     AvoidanceCommand command = obstacle_avoidance_step(&avoidance, now, left_mm, right_mm, &line);
+    if ((avoidance.phase == AVOID_RESCUE && previous_phase != AVOID_RESCUE) ||
+        (previous_phase == AVOID_FOLLOW && avoidance.phase != AVOID_FOLLOW)) {
+        reset_guide_window();
+    }
     if (command.action == AVOID_REQUEST_VISION) {
         request_vision(now, REJOIN_RESCUE_PERCENT);
         command = (AvoidanceCommand){
@@ -510,6 +552,7 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
         };
     } else if (command.action == AVOID_DRIVE || command.action == AVOID_BRAKE) {
         suspend_vision(now);
+        if (avoidance.missing) vision.reason = GUIDE_BLOCKED;
     }
     if (avoidance.phase == AVOID_STOPPED) {
         stop(AVOIDANCE_ERROR);
@@ -527,12 +570,14 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
         const uint32_t mask = __get_PRIMASK();
         __disable_irq();
         if (run_state == DRIVING) {
-            Motor_SetPWM(command.left_pwm, command.right_pwm);
+            apply_pwm(command.left_pwm, command.right_pwm);
         }
         __set_PRIMASK(mask);
         return false;
     }
     if (avoidance_had_control || command.action == AVOID_RESUME_TRACK) {
+        if (command.action == AVOID_RESUME_TRACK && avoidance.check.search == AVOID_RESCUE)
+            guide_handoff();
         if (command.action == AVOID_RESUME_TRACK && completed_bypasses < COURSE_BYPASSES)
             ++completed_bypasses;
         finish_sweep.covered = 0u;
@@ -670,6 +715,7 @@ void Control_Step(uint32_t now)
                     stop(LINE_LOST);
                 } else {
                     recovery_phase = RECOVERY_WAIT;
+                    reset_guide_window();
                     suspend_vision(now);
                     wait_since_ms = now;
                 }
@@ -726,9 +772,18 @@ void Control_Step(uint32_t now)
 
 ControlStatus Control_Status(void)
 {
+    const bool driving = run_state == DRIVING;
+    const bool acting = driving && guide.allowed && vision.mode == VIS_STEER;
     return (ControlStatus){
         .state = run_state, .direction = corner.direction, .recovery = recovery_phase,
-        .vision = vision.mode,
+        .vision = acting ? VIS_STEER : VIS_PASSIVE,
+        .guide_allowed = driving && guide.allowed,
+        .guide_reason = line.black_mask && vision.reason == GUIDE_IDLE ? GUIDE_GRAY : vision.reason,
+        .guide_sources = guide.sources, .guide_handoffs = guide.handoffs,
+        .pwm_left = driving ? guide.left : 0, .pwm_right = driving ? guide.right : 0,
+        .guide_active = acting ? GUIDE_CAMERA : 0u,
+        .guide_left = acting ? vision.left : 0u, .guide_right = acting ? vision.right : 0u,
+        .guide_seq = vision.seq,
         .black_mask = line.black_mask, .stopped_mask = stopped_black_mask,
         .line_status = line.status,
 #if PA6_AVOIDANCE

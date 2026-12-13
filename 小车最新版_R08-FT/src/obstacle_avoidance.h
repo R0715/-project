@@ -52,15 +52,17 @@ typedef struct {
     int32_t search_left, search_right;
     uint32_t noise_ms, center_ms, gap_ms;
     uint32_t correction_ms;
+    int32_t correction_yaw_mm; /* Wheel difference at start of this steering direction. */
+    int8_t correction_side;
     uint32_t stripe_ms, grace_ms;
     int32_t grace_left, grace_right;
-    bool stripe_seen, grace;
+    bool stripe_seen, grace, grace_expired;
     const char *verify_exit;
     int32_t start_left, start_right;
     int32_t band_left, band_right;
     uint16_t missed_twice, gap_twice, travel_twice;
     float previous_mm;
-    bool blanked, gap, band, broad, correcting, saw_gap;
+    bool blanked, gap, band, broad, correcting, turned, saw_gap;
 } RejoinCheck;
 
 typedef struct {
@@ -68,6 +70,8 @@ typedef struct {
     AvoidanceRange ranges[3]; /* Left, front, right. */
     AvoidancePhase phase;
     AvoidanceFault fault;
+    const char *rescue_exit; /* Last terminal rescue limit, if any. */
+    const char *check_trigger; /* Why FOLLOW entered CHECK, before the stopped recheck. */
     uint32_t phase_ms;
     uint32_t last_step_ms;
     uint32_t missing_since_ms;

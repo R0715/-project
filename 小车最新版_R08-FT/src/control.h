@@ -26,6 +26,11 @@ typedef struct {
     CornerDirection direction;
     RecoveryPhase recovery;
     VisionMode vision;
+    uint8_t guide_sources, guide_handoffs; /* Cumulative for this run. */
+    uint8_t guide_active, guide_left, guide_right, guide_seq;
+    int16_t pwm_left, pwm_right; /* Signed motor commands, per mille. */
+    bool guide_allowed;
+    GuideReason guide_reason;
     uint8_t black_mask, stopped_mask;
     LineFollowStatus line_status;
 #if PA6_AVOIDANCE

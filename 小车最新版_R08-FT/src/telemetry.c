@@ -11,19 +11,70 @@ void Telemetry_Init(void)
     if (PA6_ENCODER_LEFT_COUNTS == 0u || PA6_ENCODER_RIGHT_COUNTS == 0u) {
         DebugUart_Write("SONAR CHECK | MOTOR DISARMED\r\n");
     } else {
-        DebugUart_Write("SONAR AVOIDANCE | " PINOUT_TAG "\r\n");
+        DebugUart_Write("SONAR AVOIDANCE | " PINOUT_TAG " | BEND DIAG\r\n");
     }
 #endif
     DebugUart_Write(PINOUT_TAG " CORNER LINE | CH1 LEFT" SAMPLE_BANNER LOSS_BANNER PROBE_BANNER WAIT_BANNER "\r\n");
 }
 
 #if PA6_AVOIDANCE
+static const char *const phase_names[] = {
+    "FOLLOW", "CHECK", "SCAN", "TURN_OUT", "SHIFT_OUT", "ALIGN",
+    "PASS", "TURN_IN", "REJOIN", "STOPPED", "VERIFY", "RESCUE"
+};
+_Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_RESCUE + 1, "phase_names mismatch");
+
+/* Signed physical wheel requests, per mille. Only the controller reports
+ * authority; the RDK must never infer it from a camera frame. */
+static void report_drive(uint32_t now, const ControlStatus *s)
+{
+    DebugUart_Write("DRIVE T=");
+    DebugUart_Number((int32_t)now);
+    DebugUart_Write(" PH=");
+    DebugUart_Write(phase_names[s->avoid->phase]);
+    DebugUart_Write(" G=");
+    for (unsigned ch = 0; ch < 8u; ++ch)
+        DebugUart_PutChar((s->black_mask & (1u << ch)) ? '1' : '0');
+    DebugUart_Write(" CTRL=");
+    DebugUart_Write(s->guide_active ? "LIVE" : s->guide_allowed ? "HOLD" : "LOCAL");
+    DebugUart_Write(" PWM10=");
+    DebugUart_Number(s->pwm_left);
+    DebugUart_PutChar(',');
+    DebugUart_Number(s->pwm_right);
+    DebugUart_Write(" USED=");
+    DebugUart_Number(s->guide_sources);
+    DebugUart_Write(" HANDOFF=");
+    DebugUart_Number(s->guide_handoffs);
+    DebugUart_Write("\r\n");
+}
+
+static void report_guide(const ControlStatus *s, bool handoff)
+{
+    static const char *const reasons[] = {
+        "IDLE", "STALE", "INVALID", "CONFIRM", "DRIVING", "GRAY", "BLOCKED"
+    };
+    _Static_assert(sizeof reasons / sizeof reasons[0] == GUIDE_BLOCKED + 1, "guide reasons");
+    DebugUart_Write("GUIDE=");
+    DebugUart_Write(handoff ? "HANDOFF" : s->state != DRIVING ? "STOP" :
+                    s->guide_active == GUIDE_CAMERA ? "LIVE" :
+                    s->guide_allowed ? "HOLD" : "LOCAL");
+    DebugUart_Write(" WHY=");
+    DebugUart_Write(s->state == DRIVING ? reasons[s->guide_reason] : "LOCKED");
+    DebugUart_Write(" SEQ=");
+    DebugUart_Number(s->guide_seq);
+    DebugUart_Write(" PWM=");
+    DebugUart_Number(s->guide_left);
+    DebugUart_PutChar(',');
+    DebugUart_Number(s->guide_right);
+    DebugUart_Write(" USED=");
+    DebugUart_Number(s->guide_sources);
+    DebugUart_Write(" HANDOFF=");
+    DebugUart_Number(s->guide_handoffs);
+    DebugUart_Write("\r\n");
+}
+
 static void report_avoidance(uint32_t now, const ObstacleAvoidance *avoid)
 {
-    static const char *const phase_names[] = {
-        "FOLLOW", "CHECK", "SCAN", "TURN_OUT", "SHIFT_OUT", "ALIGN", "PASS", "TURN_IN", "REJOIN", "STOPPED", "VERIFY", "RESCUE"
-    };
-    _Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_RESCUE + 1, "phase_names mismatch");
     static const char *const fault_names[] = {
         "-", "SONAR", "NO_SPACE", "MANEUVER_TIMEOUT", "LINE_TIMEOUT"
     };
@@ -170,6 +221,38 @@ void Telemetry_Update(uint32_t now, const ControlStatus *status)
     static uint8_t previous_align_stage;
     static bool previous_grace;
     const AvoidancePhase phase = status->avoid->phase;
+    static uint32_t last_drive_ms, last_guide_ms;
+    static uint8_t last_source, last_handoffs;
+    static bool last_allowed;
+    static GuideReason last_reason;
+    const bool handoff = status->state == DRIVING && status->guide_handoffs > last_handoffs;
+    /* Coalesce gray/white chatter while retaining every entry into a
+     * nonzero guide and the one-shot handoff/stop records. */
+    const bool change = last_source != status->guide_active ||
+        (last_allowed != status->guide_allowed && now - last_guide_ms >= 50u);
+    const bool guiding = status->state == DRIVING && (status->guide_allowed ||
+                         (phase == AVOID_FOLLOW && status->recovery == RECOVERY_WAIT) ||
+                         phase == AVOID_RESCUE);
+    if (status->state == DRIVING && (now - last_drive_ms >= 100u ||
+        handoff || state != DRIVING || (change && now - last_drive_ms >= 50u))) {
+        report_drive(now, status);
+        last_drive_ms = now;
+    }
+    if (phase == AVOID_STOPPED && previous_phase != phase && status->avoid->rescue_exit) {
+        DebugUart_Write("RESCUE_EXIT=");
+        DebugUart_Write(status->avoid->rescue_exit);
+        DebugUart_Write("\r\n");
+    }
+    if (handoff || change || (status->state != DRIVING && state == DRIVING) ||
+        (guiding && (now - last_guide_ms >= 250u ||
+                     (status->guide_reason != last_reason && now - last_guide_ms >= 50u)))) {
+        report_guide(status, handoff);
+        last_guide_ms = now;
+        last_reason = status->guide_reason;
+        last_source = status->guide_active;
+        last_allowed = status->guide_allowed;
+    }
+    last_handoffs = status->guide_handoffs;
     if (status->avoid->check.grace && !previous_grace)
         DebugUart_Write("REJOIN_GRACE\r\n");
     previous_grace = status->avoid->check.grace;
@@ -193,6 +276,10 @@ void Telemetry_Update(uint32_t now, const ControlStatus *status)
             if (i) DebugUart_PutChar('/');
             if (a->ranges[i].raw_mm == UINT16_MAX) DebugUart_Write("CLR");
             else DebugUart_Number(a->ranges[i].raw_mm);
+        }
+        if (phase == AVOID_CHECK && a->check_trigger) {
+            DebugUart_Write(" WHY=");
+            DebugUart_Write(a->check_trigger);
         }
         if (phase == AVOID_TURN_OUT) {
             DebugUart_Write(" SD=");
@@ -218,7 +305,8 @@ void Telemetry_Update(uint32_t now, const ControlStatus *status)
         rescue_changed ||
 #endif
         status->state != state || status->direction != direction ||
-        status->recovery != recovery || status->vision != vision || now - last_report_ms >= REPORT_MS) {
+        status->recovery != recovery ||
+        (status->vision != vision && now - last_report_ms >= 50u) || now - last_report_ms >= REPORT_MS) {
         last_report_ms = now;
         state = status->state;
         direction = status->direction;
@@ -232,6 +320,7 @@ void Telemetry_Update(uint32_t now, const ControlStatus *status)
             DebugUart_Write("VERIFY_EXIT=");
             DebugUart_Write(c->verify_exit ? c->verify_exit : "RESET");
             DebugUart_Write(c->correcting ? " EXT=1" : " EXT=0");
+            DebugUart_Write(c->turned ? " BEND=1" : " BEND=0");
             DebugUart_Write(" LR_MM=");
             DebugUart_Number(a->pose_left_mm - c->start_left);
             DebugUart_PutChar(',');

@@ -2,7 +2,7 @@
 #include "stm32f1xx.h"
 #include "sys_tick.h"
 
-enum { VISION_TX_RING_SIZE = 256u };
+enum { VISION_TX_RING_SIZE = 1024u };
 
 static uint8_t rx_buf[VISION_UART_FRAME_LEN];
 static uint8_t rx_idx;

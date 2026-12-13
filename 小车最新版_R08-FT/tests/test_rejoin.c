@@ -45,6 +45,47 @@ static AvoidanceCommand tick(Run *r, uint8_t mask, int mm)
     return sample(r, mask, mm, mm, 5, 900);
 }
 
+static void approach_sample(Run *r, unsigned front, unsigned right)
+{
+    const LineFollowResult line = { .black_mask = 0x18, .status = LINE_FOLLOW_TRACKING };
+    r->now += 5;
+    const Pa6SonarReading readings[] = {
+        { PA6_SONAR_LEFT, PA6_SONAR_CLEAR, 4000, r->now },
+        { PA6_SONAR_FRONT, front ? PA6_SONAR_ECHO : PA6_SONAR_CLEAR, (uint16_t)front, r->now },
+        { PA6_SONAR_RIGHT, PA6_SONAR_ECHO, (uint16_t)right, r->now },
+    };
+    for (unsigned i = 0; i < 3; ++i) obstacle_avoidance_record(&r->a, readings+i);
+    obstacle_avoidance_step(&r->a, r->now, r->left, r->right, &line);
+}
+
+static void test_check_reason(void)
+{
+    /* Clear front and 167 mm right alone are insufficient. Check the same
+     * final snapshot with a recent approach, or a latched right trigger. */
+    Run r = start(AVOID_FOLLOW, -1);
+    approach_sample(&r, 0, 167);
+    assert(r.a.phase == AVOID_FOLLOW && !r.a.check_trigger);
+    approach_sample(&r, 300, 167);
+    approach_sample(&r, 0, 167);
+    assert(r.a.phase == AVOID_CHECK && !strcmp(r.a.check_trigger, "APPROACH"));
+    r = start(AVOID_FOLLOW, -1);
+    for (unsigned i = 1; i <= 2; ++i) {
+        const Pa6SonarReading reading = {PA6_SONAR_RIGHT, PA6_SONAR_ECHO, 158, r.now+i};
+        obstacle_avoidance_record(&r.a, &reading);
+    }
+    approach_sample(&r, 0, 167);
+    assert(r.a.phase == AVOID_CHECK && !strcmp(r.a.check_trigger, "BLOCK_R"));
+    r = start(AVOID_FOLLOW, -1);
+    r.a.post_bypass = true;
+    approach_sample(&r, 0, 167);
+    assert(r.a.phase == AVOID_FOLLOW && !r.a.check_trigger);
+    approach_sample(&r, 0, 139);
+    assert(r.a.phase == AVOID_CHECK && !strcmp(r.a.check_trigger, "POST_OLD"));
+    r = start(AVOID_FOLLOW, 1);
+    approach_sample(&r, 0, 139);
+    assert(r.a.phase == AVOID_CHECK && !strcmp(r.a.check_trigger, "NEAR_R"));
+}
+
 static Run verifying(AvoidancePhase phase, int side)
 {
     Run r = start(phase, side);
@@ -253,6 +294,119 @@ static void test_curve_edge(void)
     }
 }
 
+/* A possible continuous 16.63-16.92 s crossing. Only the two endpoint
+ * positions and the ~47 mm mean distance are from the run. Intermediate
+ * gray masks, wheel deltas, and subsequent motion are synthetic. */
+static Run crossing(int side, int dir)
+{
+    const uint8_t first = dir > 0 ? 0x0c : 0x30;
+    const uint8_t near = dir > 0 ? 0x60 : 0x06;
+    Run r = start(AVOID_REJOIN, side);
+    r.now = 16605;
+    r.a.phase_ms = 14520;
+    for (int i = 0; i < 5; ++i) tick(&r, first, 0);
+    assert(r.a.phase == AVOID_VERIFY && r.now == 16630);
+    for (int i = 0; i < 9; ++i) tick(&r, first, 0);
+    for (int i = 0; i < 2; ++i) tick(&r, first, 0);
+    for (int i = 0; i < 28; ++i) {
+        const uint8_t mask = i < 6 ? first : i < 13 ? 0x18 :
+                             i < 20 ? (dir > 0 ? 0x30 : 0x0c) : (dir > 0 ? 0x20 : 0x04);
+        tick(&r, mask, 1);
+    }
+    const AvoidanceCommand turn = tick(&r, near, 1);
+    assert((turn.left_pwm - turn.right_pwm) * dir > 0);
+    assert(turn.left_pwm + turn.right_pwm <= 220); /* Slow before 30 mm. */
+    for (int i = 0; i < 18; ++i) sample(&r, near, 1+dir, 1-dir, 5, 900);
+    assert(r.now == 16920 && r.a.phase == AVOID_VERIFY && r.a.check.travel_twice == 94);
+    return r;
+}
+
+static void test_continuous_bend(void)
+{
+    for (int side = -1; side <= 1; side += 2) {
+        for (int dir = -1; dir <= 1; dir += 2) {
+            const uint8_t near = dir > 0 ? 0x60 : 0x06;
+            Run r = crossing(side, dir);
+            for (int i = 0; i < 6; ++i) {
+                const AvoidanceCommand turn = sample(&r, near, 1+dir, 1-dir, 5, 900);
+                assert(turn.action == AVOID_DRIVE && (turn.left_pwm - turn.right_pwm) * dir > 0);
+                assert(r.a.phase == AVOID_VERIFY);
+            }
+            Run distance = r, time = r;
+            for (int i = 0; i < 27; ++i) sample(&distance, near, 1+dir, 1-dir, 5, 900);
+            assert(distance.a.phase == AVOID_REJOIN && !strcmp(distance.a.check.verify_exit, "LIMIT"));
+            for (int i = 0; i < 66; ++i) tick(&time, near, 0);
+            assert(time.a.phase == AVOID_REJOIN && !strcmp(time.a.check.verify_exit, "LIMIT"));
+            const uint8_t invalid[] = {0, 0x55, 0xff};
+            for (unsigned i = 0; i < sizeof invalid; ++i) {
+                Run lost = r;
+                assert(tick(&lost, invalid[i], 0).action == AVOID_BRAKE);
+                assert(lost.a.phase == AVOID_REJOIN);
+            }
+            assert(tick(&r, dir > 0 ? 0x20 : 0x04, 1).action == AVOID_DRIVE);
+            assert(tick(&r, dir > 0 ? 0x30 : 0x0c, 1).action == AVOID_RESUME_TRACK);
+            assert(r.a.phase == AVOID_FOLLOW && r.a.side == side);
+
+            /* Opposite yaw despite continuous contact cannot extend the old limit. */
+            Run wrong = late_stripe(side, near);
+            for (int i = 0; i < 20; ++i) sample(&wrong, near, 1-dir, 1+dir, 5, 900);
+            assert(wrong.a.phase == AVOID_REJOIN && !strcmp(wrong.a.check.verify_exit, "LIMIT"));
+        }
+    }
+}
+
+static void test_contact_and_turn_confirmation(void)
+{
+    for (int dir = -1; dir <= 1; dir += 2) {
+        Run edge = start(AVOID_REJOIN, -dir);
+        const AvoidanceCommand slow = tick(&edge, dir > 0 ? 0xc0 : 0x03, 1);
+        assert(slow.action == AVOID_DRIVE && slow.left_pwm + slow.right_pwm == 380);
+        assert(slow.left_pwm <= 220 && slow.right_pwm <= 220);
+        const uint8_t mask = dir > 0 ? 0x60 : 0x06;
+        Run r = late_stripe(-dir, mask);
+        for (int i=0; i<5; ++i) sample(&r, mask, 1+dir, 1-dir, 5, 900);
+        for (int i=0; i<12; ++i) assert(tick(&r, 0x18, 1).action == AVOID_DRIVE);
+        assert(r.a.check.travel_twice == 94);
+        Run stroke = r;
+        assert(tick(&stroke, 0, 1).action == AVOID_BRAKE);
+        assert(stroke.a.phase == AVOID_REJOIN && !strcmp(stroke.a.check.verify_exit, "LOST"));
+        assert(tick(&r, 0x18, 1).action == AVOID_RESUME_TRACK);
+    }
+}
+
+static void test_last_alignment(void)
+{
+    /* ALIGN already started 70 ms before the grace odometer expires. */
+    Run r = start(AVOID_REJOIN, -1);
+    r.a.check.grace = true;
+    r.a.check.grace_ms = 1;
+    r.a.check.grace_left = r.left - 134;
+    r.a.check.grace_right = r.right - 134;
+    tick(&r, 0x60, 1);
+    tick(&r, 0x60, 1);
+    assert(r.a.phase == AVOID_ALIGN);
+    for (int i = 0; i < 14; ++i) tick(&r, 0x60, 1);
+    assert(r.a.phase == AVOID_ALIGN && r.now - r.a.phase_ms == 70);
+    Run time = r, distance = r, split = r, blocked = r, rollback = r;
+    assert(tick(&rollback, 0, -1).action == AVOID_BRAKE && rollback.a.phase == AVOID_RESCUE);
+    for (int i = 0; i < 286; ++i) tick(&time, 0x60, 0);
+    assert(time.a.phase == AVOID_RESCUE);
+    for (int i = 0; i < 82; ++i) tick(&distance, 0x60, 1);
+    assert(distance.a.phase == AVOID_RESCUE);
+    assert(tick(&split, 0x55, 1).action == AVOID_BRAKE && split.a.phase == AVOID_RESCUE);
+    assert(sample(&blocked, 0x60, 0, 0, 5, 140).action == AVOID_BRAKE);
+    assert(blocked.a.phase == AVOID_STOPPED);
+    for (int i = 0; i < 40; ++i) tick(&r, 0x18, 1);
+    assert(r.a.phase == AVOID_VERIFY);
+    Run rejected = r;
+    tick(&rejected, 0x55, 1);
+    assert(rejected.a.phase == AVOID_REJOIN);
+    tick(&rejected, 0, 0);
+    assert(rejected.a.phase == AVOID_RESCUE); /* No renewal on failed verify. */
+    for (int i = 0; i < 45 && r.a.phase == AVOID_VERIFY; ++i) tick(&r, 0x18, 1);
+    assert(r.a.phase == AVOID_FOLLOW);
+}
+
 static void test_grace_and_rescue_bounds(void)
 {
     Run aligning = start(AVOID_ALIGN, -1);
@@ -382,10 +536,14 @@ static void test_transverse(void)
 
 int main(void)
 {
+    test_check_reason();
     test_split_and_jump();
     test_rollback();
     test_distance();
     test_curve_edge();
+    test_continuous_bend();
+    test_contact_and_turn_confirmation();
+    test_last_alignment();
     test_grace_and_rescue_bounds();
     test_late_stripe();
     test_directional_alignment();

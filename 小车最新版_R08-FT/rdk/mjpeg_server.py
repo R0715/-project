@@ -4,6 +4,7 @@
 from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import re
 from socketserver import ThreadingMixIn
 import threading
 import time
@@ -46,9 +47,14 @@ _DASHBOARD_HTML = """<!doctype html>
     <div class="title"><span>相机实时标注画面</span><span id="vis-badge">--</span></div>
     <img src="/stream.mjpg" alt="camera stream"/>
     <div class="grid">
-      <div class="kv"><div class="k">视觉偏移 / 线有效</div><div class="v" id="v-line">--</div></div>
+      <div class="kv"><div class="k">画面黑线位置 / 前方走势</div><div class="v" id="v-line">--</div></div>
       <div class="kv"><div class="k">视觉障碍 / 弯道 / 终点</div><div class="v" id="v-obs">--</div></div>
+      <div class="kv"><div class="k">RDK 串口发送</div><div class="v" id="v-source">--</div></div>
+      <div class="kv"><div class="k">控制方 / 左右轮 PWM 指令</div><div class="v" id="s-active">--</div></div>
+      <div class="kv"><div class="k">本趟执行过的引导</div><div class="v" id="s-used">--</div></div>
+      <div class="kv"><div class="k">引导后交还循迹</div><div class="v" id="s-hand">--</div></div>
     </div>
+    <div class="kv"><div class="k">最近一次引导状态</div><div class="v" id="s-guide">--</div></div>
   </div>
   <div class="card">
     <div class="title">
@@ -61,6 +67,9 @@ _DASHBOARD_HTML = """<!doctype html>
       <div class="kv"><div class="k">超声波 L / F / R</div><div class="v" id="s-sonar">--</div></div>
       <div class="kv"><div class="k">编码器 / VIS 接收</div><div class="v" id="s-vis">--</div></div>
     </div>
+    <div class="kv"><div class="k">最近一次避障触发</div><div class="v" id="s-trigger">--</div></div>
+    <div class="kv"><div class="k">最近一次验线</div><div class="v" id="s-verify">--</div></div>
+    <div class="kv"><div class="k">最近一次救援结果</div><div class="v" id="s-result">--</div></div>
     <div class="logs" id="logs">等待 STM32 串口数据...</div>
   </div>
 </div>
@@ -81,12 +90,41 @@ async function poll() {
     const d = await r.json();
     const v = d.vision || {};
     const s = d.stm32 || {};
-    document.getElementById('vis-badge').textContent =
-      v.fps !== undefined ? `${v.fps.toFixed(1)} fps | ${v.dt_ms ? v.dt_ms.toFixed(1) : '--'} ms` : '--';
-    document.getElementById('v-line').textContent =
-      v.valid !== undefined ? `valid=${v.valid}  off=${v.off}` : '--';
+    const put = (id, val) => document.getElementById(id).textContent = val;
+    const dirs = {left:'向左',right:'向右',straight:'直行',unknown:'不确定'};
+    const ctrl = {LOCAL:'STM32 自主',HOLD:'已允许视觉，等待有效帧',LIVE:'视觉引导中'};
+    const why = {STALE:'无新鲜帧',INVALID:'引导帧无效',CONFIRM:'等待第二帧',
+      DRIVING:'已下发视觉差速',GRAY:'灰度接管',BLOCKED:'超声保护',IDLE:'本地控制',LOCKED:'已停车'};
+    const events = {LIVE:'视觉执行',HANDOFF:'交还循迹',HOLD:'等待引导',LOCAL:'底层控制',STOP:'停车'};
+    const results = {TIME:'绕障救援超时', DISTANCE:'救援里程用尽', CLEARANCE:'超声净空不足',
+      HANDOFF:'引导后已交还循迹', ACTIVE:'正在救援', LINE_LOST:'普通丢线等待超时',
+      VERIFY:'救援后验线失败',LOCAL:'灰度自行恢复',INTERRUPTED:'已转入其他控制状态'};
+    const check = {APPROACH:'接近后丢失前向回波，重新测距',POST_F:'回线后前方',
+      POST_NEW:'回线后新侧',POST_OLD:'回线后原障碍侧',BLOCK_R:'右侧连续近距',
+      BLOCK_L:'左侧连续近距',BLOCK_F:'前方连续近距',NEAR_L:'左侧近距',
+      NEAR_R:'右侧近距',NEAR_F:'前方近距'};
+    const exits = {OK:'已通过',RANGE:'净空不足',SPLIT:'分离黑段',STEP:'里程异常',
+      LOST:'纠偏时断线',GAP:'断线超限',MASK:'线宽或形态异常',JUMP:'位置突跳',
+      EDGE:'边缘证据不足',OFFSET:'偏差过大',LIMIT:'纠偏到限',COVER:'覆盖不足',
+      WHEEL:'单轮行程不足',INTERRUPT:'采样中断',TIMEOUT:'验线超时',STOP:'中断'};
+    const describe = (labels, value) => value ? (labels[value] || value) + ' · ' + value : '--';
+    const camera = v.stale ? '画面无更新' : !v.camera ? '相机离线' : '';
+    const side = v.off < -5 ? '左' : v.off > 5 ? '右' : '居中';
+    put('vis-badge', camera || v.fps.toFixed(1) + ' fps');
+    put('v-line', camera || (v.valid ? side + ' (' + v.off + ') / ' + dirs[v.ahead] : '未识别到线'));
+    put('v-source', camera || (!v.tx ? '仅预览，未发送' :
+      '#' + v.seq + (v.valid ? ' · 速度建议 ' + v.speed + '%' : ' · 无有效线')));
+    put('s-active', s.stopped ? '已停车' : s.state === 'WAIT' ? '等待起跑' :
+      !s.fresh ? '无新鲜执行回报' : ctrl[s.owner] + ' · ' + s.pwm);
+    put('s-used', s.used === undefined ? '--' : s.used ? '实时视觉' : '无');
+    put('s-hand', s.handoffs === undefined ? '--' : s.handoffs + ' 次');
+    put('s-guide', s.guide ? (events[s.guide] || s.guide) + ' · ' + (why[s.why] || s.why) +
+      (s.guide === 'LIVE' ? ' · #' + s.seq : '') : '--');
+    put('s-trigger', describe(check, s.trigger));
+    put('s-verify', describe(exits, s.verify) + (s.bend ? ' · 弯道验线' : s.correction ? ' · 已纠偏' : ''));
+    put('s-result', describe(results, s.result));
     document.getElementById('v-obs').textContent =
-      v.obs !== undefined ? `obs=${v.obs}  curve=${v.curve}  fin=${v.fin}` : '--';
+      !camera && v.obs !== undefined ? `obs=${v.obs}  curve=${v.curve}  fin=${v.fin}` : '--';
     document.getElementById('s-state').textContent =
       `${s.state || '--'}  ${s.gray ? 'G=' + s.gray : ''}`;
     document.getElementById('s-avoid').textContent =
@@ -102,7 +140,10 @@ async function poll() {
         box.scrollTop = box.scrollHeight;
       }
     }
-  } catch (e) {}
+  } catch (e) {
+    document.getElementById('s-active').textContent = '看板连接中断';
+    document.getElementById('v-source').textContent = '无更新';
+  }
   setTimeout(poll, 200);
 }
 poll();
@@ -125,6 +166,7 @@ class MjpegStreamServer:
         self._vision: Dict[str, Any] = {}
         self._stm32: Dict[str, Any] = {}
         self._logs: Deque[Dict[str, Any]] = deque(maxlen=80)
+        self._last_drive = self._last_image = float("-inf")
 
     def update(self, frame: np.ndarray) -> None:
         ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), self.quality])
@@ -138,23 +180,72 @@ class MjpegStreamServer:
     def update_vision_status(self, status: Dict[str, Any]) -> None:
         with self._telem_lock:
             self._vision = dict(status)
+            self._last_image = time.monotonic()
 
     def push_stm32_line(self, line: str) -> None:
         now = time.time()
         t_str = time.strftime("%H:%M:%S", time.localtime(now)) + f".{int((now % 1) * 10)}"
         with self._telem_lock:
+            s = self._stm32
+            if line.startswith("DRIVE "):
+                match = re.fullmatch(
+                    r"DRIVE T=-?\d+ PH=([A-Z_]+) G=([01]{8}) CTRL=(LOCAL|HOLD|LIVE) "
+                    r"PWM10=(-?\d{1,3}),(-?\d{1,3}) USED=([01]) HANDOFF=(\d{1,3})", line)
+                if match:
+                    phase, mask, owner, left, right, used, hands = match.groups()
+                    self._last_drive = time.monotonic()
+                    s.update(gray=mask, owner=owner, avoid=phase, stopped=False,
+                             pwm=f"{int(left)/10:g}% / {int(right)/10:g}%",
+                             used=int(used), handoffs=int(hands))
+                    if s.get("state") == "WAIT":
+                        s["state"] = "DRIVING"
+                return  # Keep frequent PWM samples out of the scrolling event log.
             self._logs.append({"ts": now, "t": t_str, "line": line})
-            if line.startswith("WAIT CENTERED LINE ") or line.startswith("WAIT ALL_BLACK "):
-                self._stm32["state"] = "WAIT"
-                for tok in line.split():
-                    if tok.startswith("G="):
-                        self._stm32["gray"] = tok[2:]
+            fields = dict(re.findall(r"(\w+)=([A-Z_0-9]+)", line))
+            if line.startswith(("SONAR AVOIDANCE", "=== LAST RUN BLACKBOX")):
+                s.clear()
+                self._last_drive = float("-inf")
+            elif line.startswith(("WAIT CENTERED LINE ", "WAIT ALL_BLACK ")):
+                s.clear()
+                self._last_drive = float("-inf")
+                s.update(state="WAIT", gray=fields.get("G"))
+            elif line.startswith("CHECK_RAW="):
+                s["trigger"] = fields.get("WHY")
+                if s.get("result") == "ACTIVE":
+                    s["result"] = "INTERRUPTED"
+            elif line.startswith("VERIFY_EXIT="):
+                s.update(verify=fields.get("VERIFY_EXIT"), correction=fields.get("EXT") == "1",
+                         bend=fields.get("BEND") == "1")
+                if s.get("result") == "ACTIVE":
+                    s["result"] = "LOCAL" if s["verify"] == "OK" else "VERIFY"
+            elif line.startswith("RESCUE_EXIT="):
+                s["result"] = fields.get("RESCUE_EXIT")
+            elif line.startswith("GUIDE="):
+                event = fields.get("GUIDE")
+                if event != "STOP":
+                    s.update(guide=event, why=fields.get("WHY"), seq=fields.get("SEQ"))
+                if event == "HANDOFF":
+                    s["result"] = "HANDOFF"
+                elif event in ("HOLD", "LIVE"):
+                    s["result"] = "ACTIVE"
+                for key, name in (("USED", "used"), ("HANDOFF", "handoffs")):
+                    if re.fullmatch(r"[0-9]{1,3}", fields.get(key, "")):
+                        s[name] = int(fields[key])
+            elif line.startswith("STOP GRAY CH1-8="):
+                self._stm32["gray"] = line.split("=")[-1]
             elif (
                 line in ("TRACK", "PROBE", "WAIT_LINE", "TURN_LEFT", "TURN_RIGHT", "VISION_GUIDE", "VISION_HOLD", "VISION_RESCUE")
                 or line.startswith("STOP ")
             ):
-                self._stm32["state"] = line
+                s.update(state=line, stopped=line.startswith("STOP "))
+                if line == "WAIT_LINE":
+                    s["result"] = "ACTIVE"
+                if s["stopped"] and s.get("result") == "ACTIVE":
+                    s["result"] = "LINE_LOST" if line == "STOP LINE_LOST" else "INTERRUPTED"
             elif line.startswith("AVOID="):
+                if (s.get("result") == "ACTIVE" and fields.get("AVOID") == "FOLLOW"
+                        and s.get("state") in ("TRACK", "TURN_LEFT", "TURN_RIGHT")):
+                    s["result"] = "LOCAL"
                 parts = line.split()
                 sonar_parts = []
                 for tok in parts:
@@ -174,8 +265,8 @@ class MjpegStreamServer:
     def get_telemetry_json(self) -> bytes:
         with self._telem_lock:
             payload = {
-                "vision": dict(self._vision),
-                "stm32": dict(self._stm32),
+                "vision": dict(self._vision, stale=time.monotonic() - self._last_image > 0.5),
+                "stm32": dict(self._stm32, fresh=time.monotonic() - self._last_drive <= 0.35),
                 "logs": list(self._logs),
             }
         return json.dumps(payload, ensure_ascii=False).encode("utf-8")

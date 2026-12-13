@@ -3,8 +3,14 @@
 #include "vision_uart.h"
 
 typedef enum { VIS_PASSIVE, VIS_STEER } VisionMode;
+enum { GUIDE_CAMERA = 1 };
+typedef enum {
+    GUIDE_IDLE, GUIDE_STALE, GUIDE_INVALID, GUIDE_CONFIRM, GUIDE_DRIVING,
+    GUIDE_GRAY, GUIDE_BLOCKED
+} GuideReason;
 typedef struct {
     VisionMode mode;
+    GuideReason reason;
     uint32_t last_new_ms;
     uint8_t seq;
     bool pending;

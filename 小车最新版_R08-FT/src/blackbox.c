@@ -3,32 +3,72 @@
 #include "debug_uart.h"
 
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE && defined(FLASH)
+#ifndef BLACKBOX_FLASH_ADDR
+#define BLACKBOX_FLASH_ADDR 0x0800FC00u
+#endif
+
 enum {
-    BLACKBOX_FLASH_ADDR = 0x0800FC00u,
-    BLACKBOX_MAGIC = 0xA5u,
-    BLACKBOX_CAPACITY = 42u
+    BLACKBOX_LEGACY_MAGIC = 0xA5u,
+    BLACKBOX_MAGIC = 0xA6u,
+    BLACKBOX_CAPACITY = 42u,
+    GUIDE_SHIFT = 4u, FAULT_MASK = 15u,
+    SOURCE_SHIFT = 8u, SOURCE_MASK = 1u, WINDOW_USED = 0x200u,
+    EXIT_SHIFT = 10u, EXIT_MASK = 31u, CORRECTING_BIT = 0x8000u
 };
 
 typedef struct {
     uint8_t magic;
     uint8_t run_state;
     uint8_t avoid_phase;
-    uint8_t avoid_fault;
+    uint8_t avoid_fault; /* V2: high nibble is last guide reason. */
     int8_t side;
     uint8_t black_mask;
     uint16_t t_10ms;
     uint16_t left_mm;
     uint16_t front_mm;
     uint16_t right_mm;
-    uint16_t radius_mm;
+    uint16_t detail; /* V1: radius_mm. V2: correcting:1, exit:5, window:1, source:1, handoffs:8. */
     int32_t enc_left;
     int32_t enc_right;
 } BlackboxRecord;
 
 _Static_assert(sizeof(BlackboxRecord) == 24u, "BlackboxRecord must be 24 bytes");
+_Static_assert(BLACKBOX_CAPACITY * sizeof(BlackboxRecord) <= 1024u, "Blackbox page overflow");
+_Static_assert((unsigned)AVOID_LINE_TIMEOUT <= FAULT_MASK && (unsigned)GUIDE_BLOCKED <= FAULT_MASK,
+               "Blackbox fault overflow");
 
 static unsigned blackbox_count;
 static bool blackbox_ready;
+static uint16_t pending_exit;
+static GuideReason last_guide;
+static bool in_rescue, driven_this_window;
+
+/* Flash codes 1–17: VERIFY, 18–27: CHECK, 28–30: rescue stop.
+ * Keep codes stable for boot-time decoding. */
+enum { FIRST_TRIGGER = 18u, FIRST_RESCUE_EXIT = 28u };
+static const char *const exit_names[] = {
+    "-", "OK", "STOP", "RANGE", "SPLIT", "STEP", "LOST", "GAP", "MASK",
+    "JUMP", "EDGE", "OFFSET", "LIMIT", "COVER", "WHEEL", "INTERRUPT", "RESET", "TIMEOUT",
+    [FIRST_TRIGGER] = "BLOCK_F", "BLOCK_L", "BLOCK_R", "NEAR_F", "NEAR_L", "NEAR_R", "APPROACH",
+    "POST_F", "POST_NEW", "POST_OLD", [FIRST_RESCUE_EXIT] = "TIME", "DISTANCE", "CLEARANCE"
+};
+enum { EXIT_COUNT = sizeof exit_names / sizeof exit_names[0] };
+_Static_assert((unsigned)EXIT_COUNT <= EXIT_MASK, "Reserve exit 31 for unknown reasons");
+
+static unsigned exit_code(const char *reason)
+{
+    if (!reason) reason = "RESET";
+    for (unsigned i = 1; i < EXIT_COUNT; ++i) {
+        const char *a = reason;
+        const char *b = exit_names[i];
+        while (*a && *a == *b) {
+            ++a;
+            ++b;
+        }
+        if (*a == *b) return i;
+    }
+    return EXIT_MASK;
+}
 
 static void flash_unlock(void)
 {
@@ -53,6 +93,9 @@ void Blackbox_Reset(void)
     FLASH->SR = FLASH_SR_EOP | FLASH_SR_PGERR | FLASH_SR_WRPRTERR;
     FLASH->CR |= FLASH_CR_LOCK;
     blackbox_count = 0u;
+    pending_exit = 0u;
+    last_guide = GUIDE_IDLE;
+    in_rescue = driven_this_window = false;
     blackbox_ready = true;
 }
 
@@ -64,12 +107,22 @@ static uint16_t blackbox_range_mm(const AvoidanceRange *range, uint32_t now)
     return range->raw_mm < range->mm ? range->raw_mm : range->mm;
 }
 
-static void blackbox_log(uint32_t now, RunState state, const ObstacleAvoidance *avoid, uint8_t last_black_mask)
+static void blackbox_log(uint32_t now, const ControlStatus *status, bool leaving_verify)
 {
-    if (!blackbox_ready || blackbox_count >= BLACKBOX_CAPACITY ||
-        (blackbox_count == BLACKBOX_CAPACITY - 1u && state == DRIVING)) {
-        return;
+    if (!blackbox_ready || blackbox_count >= BLACKBOX_CAPACITY) return;
+    const ObstacleAvoidance *avoid = status->avoid;
+    if (leaving_verify) {
+        const RejoinCheck *check = &avoid->check;
+        pending_exit = (uint16_t)((exit_code(check->verify_exit) << EXIT_SHIFT) |
+                                  (check->correcting ? CORRECTING_BIT : 0u));
     }
+    /* At capacity only the last exit and cumulative drive evidence survive,
+     * in the reserved stop slot. Never write flash for a steering update. */
+    if (blackbox_count == BLACKBOX_CAPACITY - 1u && status->state == DRIVING) return;
+    if (avoid->phase == AVOID_STOPPED && avoid->rescue_exit && !pending_exit)
+        pending_exit = (uint16_t)(exit_code(avoid->rescue_exit) << EXIT_SHIFT);
+    if (avoid->phase == AVOID_CHECK && avoid->check_trigger && !pending_exit)
+        pending_exit = (uint16_t)(exit_code(avoid->check_trigger) << EXIT_SHIFT);
     int32_t left = 0, right = 0;
     Encoder_GetCounts(&left, &right);
     const uint32_t t10 = now / 10u;
@@ -79,16 +132,18 @@ static void blackbox_log(uint32_t now, RunState state, const ObstacleAvoidance *
     } payload;
     payload.rec = (BlackboxRecord){
         .magic = BLACKBOX_MAGIC,
-        .run_state = (uint8_t)state,
+        .run_state = (uint8_t)status->state,
         .avoid_phase = (uint8_t)avoid->phase,
-        .avoid_fault = (uint8_t)avoid->fault,
+        .avoid_fault = (uint8_t)(avoid->fault | ((unsigned)last_guide << GUIDE_SHIFT)),
         .side = avoid->side,
-        .black_mask = last_black_mask,
+        .black_mask = status->black_mask,
         .t_10ms = t10 > UINT16_MAX ? UINT16_MAX : (uint16_t)t10,
         .left_mm = blackbox_range_mm(&avoid->ranges[PA6_SONAR_LEFT], now),
         .front_mm = blackbox_range_mm(&avoid->ranges[PA6_SONAR_FRONT], now),
         .right_mm = blackbox_range_mm(&avoid->ranges[PA6_SONAR_RIGHT], now),
-        .radius_mm = avoid->radius_mm,
+        .detail = (uint16_t)(pending_exit | (driven_this_window ? WINDOW_USED : 0u) |
+                             (((unsigned)status->guide_sources & SOURCE_MASK) << SOURCE_SHIFT) |
+                             status->guide_handoffs),
         .enc_left = left,
         .enc_right = right,
     };
@@ -104,6 +159,7 @@ static void blackbox_log(uint32_t now, RunState state, const ObstacleAvoidance *
     FLASH->SR = FLASH_SR_EOP | FLASH_SR_PGERR | FLASH_SR_WRPRTERR;
     FLASH->CR |= FLASH_CR_LOCK;
     ++blackbox_count;
+    pending_exit = 0u;
 }
 
 static void blackbox_print_range(uint16_t mm)
@@ -128,9 +184,14 @@ void Blackbox_Dump(void)
     };
     _Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_RESCUE + 1, "bb phase_names mismatch");
     static const char *const fault_names[] = { "-", "SONAR", "NOSP", "TO", "LINETO" };
+    static const char *const guide_names[] = {
+        "-", "STALE", "INVALID", "CONFIRM", "DRIVING", "GRAY", "BLOCKED"
+    };
+    _Static_assert(sizeof guide_names / sizeof guide_names[0] == GUIDE_BLOCKED + 1, "bb guide_names mismatch");
 
     const BlackboxRecord *recs = (const BlackboxRecord *)BLACKBOX_FLASH_ADDR;
-    if (recs[0].magic != BLACKBOX_MAGIC) {
+    const uint8_t magic = recs[0].magic;
+    if (magic != BLACKBOX_MAGIC && magic != BLACKBOX_LEGACY_MAGIC) {
         DebugUart_Write("BB: EMPTY\r\n");
         DebugUart_Flush();
         return;
@@ -139,7 +200,7 @@ void Blackbox_Dump(void)
     DebugUart_Flush();
     for (unsigned i = 0u; i < BLACKBOX_CAPACITY; ++i) {
         const BlackboxRecord r = recs[i];
-        if (r.magic != BLACKBOX_MAGIC) {
+        if (r.magic != magic) {
             break;
         }
         DebugUart_Write("BB t=");
@@ -151,12 +212,14 @@ void Blackbox_Dump(void)
         DebugUart_Write(r.avoid_phase < sizeof phase_names / sizeof phase_names[0]
                         ? phase_names[r.avoid_phase] : "?");
         DebugUart_Write(" F=");
-        DebugUart_Write(r.avoid_fault < sizeof fault_names / sizeof fault_names[0]
-                        ? fault_names[r.avoid_fault] : "?");
+        const unsigned fault = magic == BLACKBOX_LEGACY_MAGIC ? r.avoid_fault : r.avoid_fault & FAULT_MASK;
+        DebugUart_Write(fault < sizeof fault_names / sizeof fault_names[0] ? fault_names[fault] : "?");
         DebugUart_Write(" SD=");
         DebugUart_Number((int32_t)r.side);
-        DebugUart_Write(" R=");
-        DebugUart_Number((int32_t)r.radius_mm);
+        if (magic == BLACKBOX_LEGACY_MAGIC) {
+            DebugUart_Write(" R=");
+            DebugUart_Number((int32_t)r.detail);
+        }
         DebugUart_Write(" L/F/R=");
         blackbox_print_range(r.left_mm);
         DebugUart_PutChar('/');
@@ -170,6 +233,25 @@ void Blackbox_Dump(void)
         DebugUart_Write(" G=");
         for (unsigned ch = 0u; ch < 8u; ++ch) {
             DebugUart_PutChar((r.black_mask & (1u << ch)) != 0u ? '1' : '0');
+        }
+        if (magic == BLACKBOX_MAGIC) {
+            DebugUart_Write(" GUIDE_SRC=");
+            DebugUart_Number((r.detail >> SOURCE_SHIFT) & SOURCE_MASK);
+            DebugUart_Write(" HANDOFF=");
+            DebugUart_Number(r.detail & 0xffu);
+            const unsigned guide = r.avoid_fault >> GUIDE_SHIFT;
+            DebugUart_Write(" LAST_GUIDE=");
+            DebugUart_Write(guide < sizeof guide_names / sizeof guide_names[0] ? guide_names[guide] : "?");
+            if (r.detail & WINDOW_USED) DebugUart_Write(" WINDOW_PWM=1");
+            const unsigned code = (r.detail >> EXIT_SHIFT) & EXIT_MASK;
+            if (code) {
+                const bool limit = code < EXIT_COUNT && code >= FIRST_RESCUE_EXIT;
+                DebugUart_Write(r.avoid_phase == AVOID_CHECK ? " CHECK_WHY=" :
+                                limit ? " RESCUE_EXIT=" : " VERIFY_EXIT=");
+                DebugUart_Write(code < EXIT_COUNT ? exit_names[code] : "OTHER");
+                if (r.avoid_phase != AVOID_CHECK && !limit)
+                    DebugUart_Write((r.detail & CORRECTING_BIT) ? " EXT=1" : " EXT=0");
+            }
         }
         DebugUart_Write("\r\n");
         DebugUart_Flush();
@@ -192,12 +274,25 @@ void Blackbox_Update(uint32_t now, const ControlStatus *status)
     static AvoidancePhase phase = AVOID_FOLLOW;
     static AvoidanceFault fault = AVOID_NO_FAULT;
     const ObstacleAvoidance *avoid = status->avoid;
+    /* Preserve the last decision through braking and the transition out of
+     * rescue, even if control has already reset the live vision state. */
+    const bool rescue = avoid->phase == AVOID_RESCUE ||
+        (avoid->phase == AVOID_FOLLOW && status->recovery == RECOVERY_WAIT);
+    if (rescue && !in_rescue) {
+        last_guide = GUIDE_IDLE;
+        driven_this_window = false;
+    }
+    if (rescue && status->guide_active) driven_this_window = true;
+    if (rescue && status->guide_reason != GUIDE_IDLE) last_guide = status->guide_reason;
+    in_rescue = rescue;
     if (status->state != previous || avoid->phase != phase || avoid->fault != fault) {
+        const bool leaving_verify = phase == AVOID_VERIFY &&
+                                    (avoid->phase != AVOID_VERIFY || status->state != DRIVING);
         previous = status->state;
         phase = avoid->phase;
         fault = avoid->fault;
         if (previous != WAITING) {
-            blackbox_log(now, previous, avoid, status->black_mask);
+            blackbox_log(now, status, leaving_verify);
         }
     }
 }

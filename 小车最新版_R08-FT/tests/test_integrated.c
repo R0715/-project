@@ -46,9 +46,10 @@ void SysTick_Increment(void) { ++simulated_ms; }
 uint32_t SysTick_Millis(void) { return simulated_ms; }
 void DebugUart_Init(uint32_t baud) { (void)baud; }
 void DebugUart_Poll(void) {}
-void DebugUart_Write(const char *message) { (void)message; }
-void DebugUart_Number(int32_t number) { (void)number; }
-void DebugUart_PutChar(char c) { (void)c; }
+static bool print_trace;
+void DebugUart_Write(const char *message) { if (print_trace) fputs(message, stdout); }
+void DebugUart_Number(int32_t number) { if (print_trace) printf("%d", (int)number); }
+void DebugUart_PutChar(char c) { if (print_trace) putchar(c); }
 bool DebugUart_ReadByte(uint8_t *byte) { (void)byte; return false; }
 void DebugUart_SetMirror(void (*put_char)(char c), void (*poll_tx)(void), bool (*tx_busy)(void))
 {
@@ -126,6 +127,13 @@ static void advance(uint32_t duration_ms)
             count_right += pwm_right / 40;
         }
         App_Poll();
+        const ControlStatus snap = Control_Status();
+        assert(snap.pwm_left == pwm_left && snap.pwm_right == pwm_right);
+        if (snap.guide_active) {
+            assert(snap.state == DRIVING && snap.guide_allowed && !snap.black_mask);
+            assert(snap.guide_left * 10 == pwm_left && snap.guide_right * 10 == pwm_right);
+            assert((pwm_left || pwm_right) && snap.guide_sources == GUIDE_CAMERA);
+        }
         assert(irq_mask == 0u);
     }
 }
@@ -281,6 +289,7 @@ static void start_bypass_rescue(void)
 static void test_bypass_rescue(void)
 {
     start_bypass_rescue();
+    assert(Control_Status().guide_active && !Control_Status().guide_handoffs);
     publish(102, 31, VISION_FLAG_LINE_VALID);
     assert(pwm_left == 220 && pwm_right < pwm_left);
     center_line();
@@ -293,6 +302,7 @@ static void test_bypass_rescue(void)
         assert(vision.mode == VIS_PASSIVE && !vision.pending);
     }
     assert(avoidance.phase == AVOID_FOLLOW && completed_bypasses == 1 && run_state == DRIVING);
+    assert(Control_Status().guide_sources == GUIDE_CAMERA && Control_Status().guide_handoffs == 1);
 
     start_bypass_rescue();
     publish(102, 127, 0);
@@ -314,12 +324,14 @@ static void test_bypass_rescue(void)
     reach_rescue();
     advance(2000);
     assert(run_state == AVOIDANCE_ERROR && !motor_armed);
+    assert(!guide.sources && !guide.handoffs && !strcmp(avoidance.rescue_exit, "TIME"));
 
     start_bypass_rescue();
     for (unsigned i = 0; i < 400 && run_state == DRIVING; ++i)
         publish((uint8_t)(102 + i), 0, VISION_FLAG_LINE_VALID);
     assert(simulated_ms - avoidance.phase_ms < 2000); /* distance, before time */
     assert(run_state == AVOIDANCE_ERROR && avoidance.fault == AVOID_LINE_TIMEOUT);
+    assert(!strcmp(avoidance.rescue_exit, "DISTANCE") && !guide.handoffs);
     publish(11, 0, VISION_FLAG_LINE_VALID);
     publish(12, 0, VISION_FLAG_LINE_VALID);
     assert(!motor_armed && !pwm_left && !pwm_right);
@@ -384,6 +396,7 @@ static void test_camera_recovery(void)
     assert(recovery_phase == RECOVERY_WAIT && !pwm_left && !pwm_right);
     advance(SAMPLE_MS);
     assert(recovery_phase == RECOVERY_IDLE && pwm_left == 280 && pwm_right == 280);
+    assert(guide.handoffs == 1 && !guide.allowed);
 
     start_camera_rescue();
     advance(250);
@@ -408,6 +421,7 @@ static void test_camera_recovery(void)
     center_line();
     advance(2 * SAMPLE_MS);
     assert(recovery_phase == RECOVERY_IDLE && pwm_left == 280 && pwm_right == 280);
+    assert(!guide.handoffs && !guide.sources && !guide.allowed); /* Blind recovery. */
 
     start_camera_rescue();
     set_range(PA6_SONAR_FRONT, PA6_SONAR_ECHO, 130);

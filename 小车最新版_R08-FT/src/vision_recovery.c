@@ -2,8 +2,9 @@
 
 enum { CENTER_BAND = 5, MAX_DIFFERENTIAL = 14 };
 
-static void invalidate(VisionRecovery *s)
+static void invalidate(VisionRecovery *s, GuideReason reason)
 {
+    s->reason = reason;
     s->pending = false;
     s->mode = VIS_PASSIVE;
     s->left = s->right = 0u;
@@ -16,16 +17,16 @@ void VisionRecovery_Step(VisionRecovery *s, const VisionSnapshot *frame,
     const uint32_t ttl = VISION_UART_DEFAULT_TIMEOUT_MS;
     /* Reject the entire probe, including the tick that requested braking. */
     if (!VisionUart_IsFresh(frame, now, ttl) || now - frame->last_rx_ms >= now - wait_ms) {
-        invalidate(s);
+        invalidate(s, GUIDE_STALE);
         return;
     }
     if (d->speed_hint == 0u || !(d->flags & VISION_FLAG_LINE_VALID) || d->line_offset < -100 ||
         d->line_offset > 100 || d->obs_side > VISION_OBS_CENTER || d->speed_hint > 100u) {
-        invalidate(s);
+        invalidate(s, GUIDE_INVALID);
         return;
     }
     if (s->pending && now - s->last_new_ms > ttl) {
-        invalidate(s);
+        invalidate(s, GUIDE_STALE);
     }
     if (s->pending && d->seq == s->seq) {
         return; /* Re-reading a snapshot cannot extend its lifetime. */
@@ -36,6 +37,7 @@ void VisionRecovery_Step(VisionRecovery *s, const VisionSnapshot *frame,
     s->last_new_ms = frame->last_rx_ms;
     s->pending = true;
     if (!confirmed) {
+        s->reason = GUIDE_CONFIRM;
         s->mode = VIS_PASSIVE;
         s->left = s->right = 0u;
         return;
@@ -50,4 +52,5 @@ void VisionRecovery_Step(VisionRecovery *s, const VisionSnapshot *frame,
     s->left = off < 0 ? inner : (uint8_t)peak;
     s->right = off > 0 ? inner : (uint8_t)peak;
     s->mode = VIS_STEER;
+    s->reason = GUIDE_DRIVING;
 }
