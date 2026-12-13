@@ -21,9 +21,9 @@ void Telemetry_Init(void)
 static void report_avoidance(uint32_t now, const ObstacleAvoidance *avoid)
 {
     static const char *const phase_names[] = {
-        "FOLLOW", "CHECK", "SCAN", "TURN_OUT", "SHIFT_OUT", "ALIGN", "PASS", "TURN_IN", "REJOIN", "STOPPED", "VERIFY"
+        "FOLLOW", "CHECK", "SCAN", "TURN_OUT", "SHIFT_OUT", "ALIGN", "PASS", "TURN_IN", "REJOIN", "STOPPED", "VERIFY", "RESCUE"
     };
-    _Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_VERIFY + 1, "phase_names mismatch");
+    _Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_RESCUE + 1, "phase_names mismatch");
     static const char *const fault_names[] = {
         "-", "SONAR", "NO_SPACE", "MANEUVER_TIMEOUT", "LINE_TIMEOUT"
     };
@@ -89,8 +89,10 @@ void Telemetry_ReportStatus(ControlStatus status)
     case DRIVING:
         if (status.vision == VIS_STEER) {
             DebugUart_Write("VISION_GUIDE\r\n");
-        } else if (status.vision == VIS_HOLD) {
-            DebugUart_Write("VISION_HOLD\r\n");
+#if PA6_AVOIDANCE
+        } else if (status.avoid->phase == AVOID_RESCUE) {
+            DebugUart_Write("WAIT_LINE\r\n");
+#endif
         } else if (status.recovery == RECOVERY_PROBE) {
             DebugUart_Write("PROBE\r\n");
         } else if (status.recovery == RECOVERY_WAIT) {
@@ -164,11 +166,58 @@ void Telemetry_Update(uint32_t now, const ControlStatus *status)
     static VisionMode vision = VIS_PASSIVE;
     bool verify_changed = false;
 #if PA6_AVOIDANCE
+    static AvoidancePhase previous_phase;
+    static uint8_t previous_align_stage;
+    static bool previous_grace;
+    const AvoidancePhase phase = status->avoid->phase;
+    if (status->avoid->check.grace && !previous_grace)
+        DebugUart_Write("REJOIN_GRACE\r\n");
+    previous_grace = status->avoid->check.grace;
+    const bool rescue_changed = (phase == AVOID_RESCUE) != (previous_phase == AVOID_RESCUE);
+    if (phase == AVOID_ALIGN &&
+        (phase != previous_phase || status->avoid->align_stage != previous_align_stage)) {
+        previous_align_stage = status->avoid->align_stage;
+        DebugUart_Write("ALIGN_STAGE=");
+        DebugUart_Number(previous_align_stage);
+        DebugUart_Write(" SD=");
+        DebugUart_Number(status->avoid->side);
+        DebugUart_Write(" G=");
+        for (unsigned ch = 0; ch < 8u; ++ch)
+            DebugUart_PutChar((status->black_mask & (1u << ch)) ? '1' : '0');
+        DebugUart_Write("\r\n");
+    }
+    if (phase != previous_phase && (phase == AVOID_CHECK || phase == AVOID_TURN_OUT)) {
+        const ObstacleAvoidance *a = status->avoid;
+        DebugUart_Write(phase == AVOID_CHECK ? "CHECK_RAW=" : "TURN_RAW=");
+        for (unsigned i = 0; i < 3; ++i) {
+            if (i) DebugUart_PutChar('/');
+            if (a->ranges[i].raw_mm == UINT16_MAX) DebugUart_Write("CLR");
+            else DebugUart_Number(a->ranges[i].raw_mm);
+        }
+        if (phase == AVOID_TURN_OUT) {
+            DebugUart_Write(" SD=");
+            DebugUart_Number(a->side);
+            if (previous_phase == AVOID_SCAN) {
+                DebugUart_Write(" LF/RF=");
+                DebugUart_Number(a->scan_left_front_mm);
+                DebugUart_PutChar('/');
+                DebugUart_Number(a->scan_right_front_mm);
+                DebugUart_Write(" TRIMS=");
+                DebugUart_Number(a->scan_trims);
+            }
+        }
+        DebugUart_Write("\r\n");
+    }
+    previous_phase = phase;
     static bool verifying;
     verify_changed = verifying != (status->avoid->phase == AVOID_VERIFY);
     verifying = status->avoid->phase == AVOID_VERIFY;
 #endif
-    if (verify_changed || status->state != state || status->direction != direction ||
+    if (verify_changed ||
+#if PA6_AVOIDANCE
+        rescue_changed ||
+#endif
+        status->state != state || status->direction != direction ||
         status->recovery != recovery || status->vision != vision || now - last_report_ms >= REPORT_MS) {
         last_report_ms = now;
         state = status->state;
@@ -177,6 +226,22 @@ void Telemetry_Update(uint32_t now, const ControlStatus *status)
         vision = status->vision;
         Telemetry_ReportStatus(*status);
 #if PA6_AVOIDANCE
+        if (verify_changed && !verifying) {
+            const ObstacleAvoidance *a = status->avoid;
+            const RejoinCheck *c = &a->check;
+            DebugUart_Write("VERIFY_EXIT=");
+            DebugUart_Write(c->verify_exit ? c->verify_exit : "RESET");
+            DebugUart_Write(c->correcting ? " EXT=1" : " EXT=0");
+            DebugUart_Write(" LR_MM=");
+            DebugUart_Number(a->pose_left_mm - c->start_left);
+            DebugUart_PutChar(',');
+            DebugUart_Number(a->pose_right_mm - c->start_right);
+            DebugUart_Write(" G=");
+            for (unsigned ch = 0; ch < 8u; ++ch) {
+                DebugUart_PutChar((status->black_mask & (1u << ch)) ? '1' : '0');
+            }
+            DebugUart_Write("\r\n");
+        }
         report_avoidance(now, status->avoid);
 #endif
         report_vision(now);

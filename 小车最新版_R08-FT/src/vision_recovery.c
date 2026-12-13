@@ -10,12 +10,12 @@ static void invalidate(VisionRecovery *s)
 }
 
 void VisionRecovery_Step(VisionRecovery *s, const VisionSnapshot *frame,
-                         uint32_t now, uint32_t loss_ms, uint8_t max_percent)
+                         uint32_t now, uint32_t wait_ms, uint8_t max_percent)
 {
     const VisionDecision *d = &frame->latest;
     const uint32_t ttl = VISION_UART_DEFAULT_TIMEOUT_MS;
-    /* Unsigned ages also cover SysTick wrap. Never use a pre-loss image. */
-    if (!VisionUart_IsFresh(frame, now, ttl) || now - frame->last_rx_ms > now - loss_ms) {
+    /* Reject the entire probe, including the tick that requested braking. */
+    if (!VisionUart_IsFresh(frame, now, ttl) || now - frame->last_rx_ms >= now - wait_ms) {
         invalidate(s);
         return;
     }

@@ -31,6 +31,7 @@ enum {
     CURVE_MIN_BASE_PERCENT = 20,
     CORNER_OUTER_PERCENT = 28,
     PROBE_PWM_PERCENT = 25,
+    REJOIN_RESCUE_PERCENT = 22,
     REACQUIRE_SAMPLES = 2,
     SAMPLE_MS = LINE_SAMPLE_MS,
     /* Keep 20 ms between the first and last confirming sample. */
@@ -42,6 +43,10 @@ enum {
     FINISH_ARM_AFTER_MS = 10000,
     FINISH_TRACK_HISTORY_MS = 300,
     FINISH_POST_AVOID_MS = 2500,
+    COURSE_BYPASSES = 4,
+    FINISH_FINAL_GUARD_MS = 1000,
+    FINISH_SWEEP_MS = 60,
+    FINISH_APPROACH_PWM = 220,
     FINISH_CONFIRM_MS = 10,
     AMBIGUOUS_CONFIRM_MS = 600,
     CONTROL_DEADLINE_MS = 60,
@@ -75,6 +80,12 @@ static bool finish_pending;
 static uint32_t finish_since_ms;
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
 static uint32_t last_avoid_end_ms;
+static uint8_t completed_bypasses;
+static struct {
+    uint32_t start_ms, last_ms;
+    uint8_t covered, previous;
+    bool crossed_center;
+} finish_sweep;
 #endif
 static bool white_pending;
 static uint32_t white_since_ms;
@@ -82,6 +93,7 @@ static bool ambiguous_pending;
 static uint32_t ambiguous_since_ms;
 static RecoveryPhase recovery_phase;
 static VisionRecovery vision;
+static uint32_t vision_after_ms;
 static uint32_t wait_since_ms;
 static uint8_t reacquire_samples;
 static uint8_t last_left_percent, last_right_percent;
@@ -166,7 +178,7 @@ static void check_encoders(uint32_t now)
     last_encoder_ms = now;
 }
 
-static bool finish_bar_seen(uint8_t mask)
+static unsigned black_count(uint8_t mask)
 {
     unsigned count = 0u;
     for (unsigned ch = 0u; ch < 8u; ++ch) {
@@ -174,8 +186,32 @@ static bool finish_bar_seen(uint8_t mask)
             ++count;
         }
     }
-    return count >= 7u;
+    return count;
 }
+
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+/* A diagonal crossing of the 20 mm bar can sweep the array without seven
+ * channels ever being black together. Reject separated strokes and gaps. */
+static bool finish_swept(uint8_t mask, unsigned count, uint32_t now)
+{
+    if (count < 4u || line_mask_split(mask)) {
+        finish_sweep.covered = 0;
+        return false;
+    }
+    if (!finish_sweep.covered || now - finish_sweep.start_ms > FINISH_SWEEP_MS ||
+        now - finish_sweep.last_ms > 2u * SAMPLE_MS || !(mask & finish_sweep.previous)) {
+        finish_sweep.start_ms = now;
+        finish_sweep.covered = 0;
+        finish_sweep.crossed_center = false;
+    }
+    finish_sweep.last_ms = now;
+    finish_sweep.previous = mask;
+    finish_sweep.covered |= mask;
+    if ((mask & 0x3cu) == 0x3cu) finish_sweep.crossed_center = true;
+    return finish_sweep.covered == 0xffu && finish_sweep.crossed_center &&
+           now - finish_sweep.start_ms >= FINISH_CONFIRM_MS;
+}
+#endif
 
 static void start_if_all_black(uint32_t now)
 {
@@ -209,6 +245,8 @@ static void start_if_all_black(uint32_t now)
     start_left_counts = previous_left;
     start_right_counts = previous_right;
     last_avoid_end_ms = 0u;
+    completed_bypasses = 0u;
+    finish_sweep.covered = 0u;
 #endif
     last_encoder_ms = SysTick_Millis();
     drive_started_ms = last_control_ms;
@@ -329,6 +367,19 @@ static void begin_probe(void)
     set_drive_pwm(left, right);
 }
 
+static void suspend_vision(uint32_t now)
+{
+    vision = (VisionRecovery){0};
+    vision_after_ms = now;
+}
+
+static void request_vision(uint32_t now, uint8_t limit)
+{
+    VisionSnapshot snap;
+    VisionUart_GetSnapshot(&snap);
+    VisionRecovery_Step(&vision, &snap, now, vision_after_ms, limit);
+}
+
 static bool line_ready_to_track(uint32_t now, bool valid_line)
 {
     if (valid_line && recovery_phase == RECOVERY_IDLE) {
@@ -373,20 +424,25 @@ static bool line_ready_to_track(uint32_t now, bool valid_line)
         begin_probe();
     } else if (wait_ms != 0u && recovery_phase == RECOVERY_PROBE && elapsed >= confirm_ms + probe_ms) {
         recovery_phase = RECOVERY_WAIT;
-        vision = (VisionRecovery){0};
+        suspend_vision(now);
         wait_since_ms = now;
         set_drive_pwm(0, 0);
     }
     if (recovery_phase == RECOVERY_PROBE) {
-        VisionSnapshot snap;
-        VisionUart_GetSnapshot(&snap);
-        VisionRecovery_Step(&vision, &snap, now, white_since_ms, PROBE_PWM_PERCENT);
+        /* Preserve the original blind probe even with a healthy camera. */
+        set_drive_pwm(probe_left_percent, probe_right_percent);
+    } else if (recovery_phase == RECOVERY_WAIT) {
+        /* Only the remaining braked wait can be used for vision. A gray hit
+         * suspends steering immediately while the second sample confirms it. */
+        if (line.black_mask != 0u) {
+            suspend_vision(now);
+        } else {
+            request_vision(now, PROBE_PWM_PERCENT);
+        }
         if (vision.mode == VIS_STEER) {
             set_drive_pwm(vision.left, vision.right);
-        } else if (vision.mode == VIS_HOLD) {
-            set_drive_pwm(0u, 0u);
         } else {
-            set_drive_pwm(probe_left_percent, probe_right_percent);
+            set_drive_pwm(0u, 0u);
         }
     }
     return false;
@@ -444,7 +500,17 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
     Encoder_GetCounts(&left, &right);
     const int32_t left_mm = travel_mm(left, start_left_counts, encoder_counts_left);
     const int32_t right_mm = travel_mm(right, start_right_counts, encoder_counts_right);
-    const AvoidanceCommand command = obstacle_avoidance_step(&avoidance, now, left_mm, right_mm, &line);
+    AvoidanceCommand command = obstacle_avoidance_step(&avoidance, now, left_mm, right_mm, &line);
+    if (command.action == AVOID_REQUEST_VISION) {
+        request_vision(now, REJOIN_RESCUE_PERCENT);
+        command = (AvoidanceCommand){
+            .action = vision.mode == VIS_STEER ? AVOID_DRIVE : AVOID_BRAKE,
+            .left_pwm = (int16_t)(10 * vision.left),
+            .right_pwm = (int16_t)(10 * vision.right)
+        };
+    } else if (command.action == AVOID_DRIVE || command.action == AVOID_BRAKE) {
+        suspend_vision(now);
+    }
     if (avoidance.phase == AVOID_STOPPED) {
         stop(AVOIDANCE_ERROR);
         return false;
@@ -467,6 +533,9 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
         return false;
     }
     if (avoidance_had_control || command.action == AVOID_RESUME_TRACK) {
+        if (command.action == AVOID_RESUME_TRACK && completed_bypasses < COURSE_BYPASSES)
+            ++completed_bypasses;
+        finish_sweep.covered = 0u;
         Control_Init();
         last_avoid_end_ms = now;
         line = line_follow_step(&line_state, &config, raw, now);
@@ -538,18 +607,33 @@ void Control_Step(uint32_t now)
         set_drive_pwm(launch, launch);
         return;
     }
-    const bool avoid_clear =
+    const unsigned width = black_count(line.black_mask);
+    bool finish_ready = left_start_bar && now - drive_started_ms >= FINISH_ARM_AFTER_MS &&
+                        normal_track_ms >= FINISH_TRACK_HISTORY_MS;
+    bool bar = width >= 7u;
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
-        last_avoid_end_ms == 0u || now - last_avoid_end_ms >= FINISH_POST_AVOID_MS;
+    const bool final_leg = completed_bypasses >= COURSE_BYPASSES;
+    const unsigned guard = final_leg ? FINISH_FINAL_GUARD_MS : FINISH_POST_AVOID_MS;
+    finish_ready = finish_ready && (last_avoid_end_ms == 0u || now - last_avoid_end_ms >= guard) &&
+                   (recovery_phase == RECOVERY_IDLE || final_leg);
+    if (final_leg && finish_ready) {
+        if (track_limit > FINISH_APPROACH_PWM) track_limit = FINISH_APPROACH_PWM;
+        if (finish_swept(line.black_mask, width, now)) {
+            stop(FINISHED);
+            return;
+        }
+        bar = bar || (width == 6u && !line_mask_split(line.black_mask));
+    } else {
+        finish_sweep.covered = 0u;
+    }
 #else
-        true;
+    finish_ready = finish_ready && recovery_phase == RECOVERY_IDLE;
 #endif
-    if (left_start_bar &&
-        recovery_phase == RECOVERY_IDLE &&
-        avoid_clear &&
-        now - drive_started_ms >= FINISH_ARM_AFTER_MS &&
-        normal_track_ms >= FINISH_TRACK_HISTORY_MS &&
-        finish_bar_seen(line.black_mask)) {
+    if (finish_ready && bar) {
+        if (recovery_phase == RECOVERY_WAIT) {
+            suspend_vision(now);
+            set_drive_pwm(0u, 0u);
+        }
         if (!finish_pending) {
             finish_pending = true;
             finish_since_ms = now;
@@ -578,16 +662,15 @@ void Control_Step(uint32_t now)
             stop(LINE_AMBIGUOUS);
             return;
         }
-        /* A wide mark is not a steering cue. Do not latch stale vision PWM. */
+        /* A wide mark is not a steering cue. Pause the blind probe. */
         if (recovery_phase == RECOVERY_PROBE) {
-            vision = (VisionRecovery){ .mode = VIS_HOLD };
             set_drive_pwm(0, 0);
             if (now - white_since_ms >= LINE_LOSS_CONFIRM_MS + LINE_LOSS_PROBE_MS) {
                 if (LINE_LOSS_WAIT_MS == 0) {
                     stop(LINE_LOST);
                 } else {
                     recovery_phase = RECOVERY_WAIT;
-                    vision = (VisionRecovery){0};
+                    suspend_vision(now);
                     wait_since_ms = now;
                 }
             }

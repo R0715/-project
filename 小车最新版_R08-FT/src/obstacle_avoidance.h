@@ -8,7 +8,7 @@ enum { AVOIDANCE_RANGE_MAX_AGE_MS = 260 };
 
 typedef enum {
     AVOID_FOLLOW, AVOID_CHECK, AVOID_SCAN, AVOID_TURN_OUT, AVOID_SHIFT_OUT, AVOID_ALIGN,
-    AVOID_PASS, AVOID_TURN_IN, AVOID_REJOIN, AVOID_STOPPED, AVOID_VERIFY
+    AVOID_PASS, AVOID_TURN_IN, AVOID_REJOIN, AVOID_STOPPED, AVOID_VERIFY, AVOID_RESCUE
 } AvoidancePhase;
 
 typedef enum {
@@ -16,7 +16,8 @@ typedef enum {
 } AvoidanceFault;
 
 typedef enum {
-    AVOID_USE_TRACK, AVOID_LIMIT_TRACK, AVOID_BRAKE, AVOID_DRIVE, AVOID_RESUME_TRACK
+    AVOID_USE_TRACK, AVOID_LIMIT_TRACK, AVOID_BRAKE, AVOID_DRIVE, AVOID_RESUME_TRACK,
+    AVOID_REQUEST_VISION /* Braked unless control has fresh, confirmed steering. */
 } AvoidanceAction;
 
 typedef struct {
@@ -50,11 +51,16 @@ typedef struct {
     uint32_t search_ms;
     int32_t search_left, search_right;
     uint32_t noise_ms, center_ms, gap_ms;
+    uint32_t correction_ms;
+    uint32_t stripe_ms, grace_ms;
+    int32_t grace_left, grace_right;
+    bool stripe_seen, grace;
+    const char *verify_exit;
     int32_t start_left, start_right;
     int32_t band_left, band_right;
     uint16_t missed_twice, gap_twice, travel_twice;
     float previous_mm;
-    bool blanked, gap, band, broad;
+    bool blanked, gap, band, broad, correcting, saw_gap;
 } RejoinCheck;
 
 typedef struct {
@@ -67,6 +73,9 @@ typedef struct {
     uint32_t missing_since_ms;
     uint32_t last_bias_ms;
     uint32_t scan_dwell_ms;
+    uint32_t approach_ms;
+    int32_t approach_left_mm, approach_right_mm;
+    uint16_t approach_range_mm;
     int32_t entry_left_mm;
     int32_t entry_right_mm;
     int32_t pose_left_mm;
@@ -78,6 +87,8 @@ typedef struct {
     int64_t entry_yaw_mm;
     int64_t target_yaw_scaled; /* Desired yaw_mm * 1000 during arc orbit/rejoin. */
     int64_t align_start_yaw_mm;
+    int64_t align_line_yaw_mm;
+    bool align_saw_center;
     int64_t orbit_arc_twice_mm;
     int64_t forward_scaled;
     int64_t lateral_scaled;
@@ -90,6 +101,8 @@ typedef struct {
     uint16_t scan_right_side_mm;
     int8_t side; /* -1 = left, +1 = right. */
     uint8_t scan_stage;
+    uint8_t scan_trims;
+    bool approach_seen;
     int8_t scan_line_hint; /* -1 = left line seen, +1 = right line seen, 0 = none. */
     uint8_t align_stage;
     uint8_t dark_floor_retries;
