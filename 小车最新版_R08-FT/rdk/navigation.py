@@ -257,13 +257,11 @@ class Navigator:
             reason = ''
             if not self.web_modes or self.mode not in ('observe','live'):
                 reason = '只读设备'
-            elif self.fault_stop:
-                reason = '异常停车，日志已暂停，等待 STM32 复位'
             elif self.nav and not self.finished:
                 reason = '行驶中，模式已锁定'
             elif recording:
                 reason = '录像收尾中'
-            elif not 0 <= time.monotonic()-self.idle_at <= 1.1:
+            elif not self.fault_stop and not 0 <= time.monotonic()-self.idle_at <= 1.1:
                 reason = '等待停车或待发车信号'
             return dict(mode=self.mode,reason=reason,token='' if reason else self.token)
 
@@ -720,25 +718,26 @@ class Navigator:
         return None
 
     def _room_reason(self,now):
-        # Require recently traversed clear ground behind the axle too.
-        # Cannot certify an unobserved or changing environment.
+        # In-place SWEEP/SPIN require verified calibration and live ultrasonic clearance;
+        # only gate on map bounds/history when pose is localized (never deadlock after relock).
         if not self.geo.calibrated:
             return 'UNCALIBRATED'
-        if not self._localized(420.) or self.relock_pending:
+        if self.route_end:
             return 'UNLOCALIZED'
         if min(self.nav.ranges)<330:
             return 'CLEARANCE'
-        if min(*self.pose[:2],6200-self.pose[0],2000-self.pose[1]) < 210+min(self.error,200.):
-            return 'CLEARANCE'
-        if any(hypot(o['x']-self.pose[0],o['y']-self.pose[1])<285 for o in self.clearance_points):
-            return 'CLEARANCE'
-        if not self.clear or now-self.clear[0][0]<.30:
-            return 'CLEARANCE'
-        if not (self.scan_start is not None or any(
-                now-t<2.6 and 170 < np.linalg.norm(p[:2]-self.pose[:2]) < 370
-                and abs(wrap(p[2]-self.pose[2]))<.55 and relative(self.pose,p[:2])[1]<-140
-                for t,p in self.clear)):
-            return 'CLEARANCE'
+        if self._localized(320.) and not self.relock_pending:
+            if min(*self.pose[:2],6200-self.pose[0],2000-self.pose[1]) < 210+min(self.error,200.):
+                return 'CLEARANCE'
+            if any(hypot(o['x']-self.pose[0],o['y']-self.pose[1])<285 for o in self.clearance_points):
+                return 'CLEARANCE'
+            if not self.clear or now-self.clear[0][0]<.30:
+                return 'CLEARANCE'
+            if not (self.scan_start is not None or any(
+                    now-t<2.6 and 170 < np.linalg.norm(p[:2]-self.pose[:2]) < 370
+                    and abs(wrap(p[2]-self.pose[2]))<.55 and relative(self.pose,p[:2])[1]<-140
+                    for t,p in self.clear)):
+                return 'CLEARANCE'
         return None
 
     def _room(self,now):
@@ -932,6 +931,7 @@ class Navigator:
                 strat['map'] = dict(state='READY', reason='OK')
 
             # 4) SWEEP
+            sweep_delay = .85 if (bearing is not None or (cal_ok and offset is not None)) else .45
             allow_local = 'sweep' not in self.disabled and (self.window is None or elapsed < 2.3) and n.scan < 220 and n.active != 16
             age = (now - self.scan_start) if self.scan_start is not None else 0.0
             if 'sweep' in self.disabled:
@@ -944,7 +944,7 @@ class Navigator:
                 strat['sweep'] = dict(state='BLOCKED', reason='SCAN_LIMIT')
             elif not room_ok:
                 strat['sweep'] = dict(state='BLOCKED', reason=room_why)
-            elif self.window is not None and elapsed <= .85:
+            elif self.window is not None and elapsed <= sweep_delay:
                 strat['sweep'] = dict(state='BLOCKED', reason='DELAY')
             elif (self.window is not None and elapsed >= 2.3) or (self.scan_start is not None and age >= 1.26):
                 strat['sweep'] = dict(state='BLOCKED', reason='TIME')
@@ -952,6 +952,7 @@ class Navigator:
                 strat['sweep'] = dict(state='READY', reason='OK')
 
             # 5) SPIN
+            spin_delay = 1.45 if sweep_delay > .45 else 1.15
             if 'spin' in self.disabled:
                 strat['spin'] = dict(state='DISABLED', reason='DISABLED')
             elif not cal_ok:
@@ -960,7 +961,7 @@ class Navigator:
                 strat['spin'] = dict(state='BLOCKED', reason='OBSTACLE')
             elif not room_ok:
                 strat['spin'] = dict(state='BLOCKED', reason=room_why)
-            elif self.window is not None and elapsed <= 1.45:
+            elif self.window is not None and elapsed <= spin_delay:
                 strat['spin'] = dict(state='BLOCKED', reason='DELAY')
             elif self.window is not None and elapsed >= 10.4:
                 strat['spin'] = dict(state='BLOCKED', reason='TIME')
@@ -994,9 +995,9 @@ class Navigator:
                     self.proposal = 'MAP'
                     strat['map'] = dict(state='ACTIVE', reason='OK')
                     proposal = VisionDecision(speed_hint=18,source=MAP,line_offset=offset)
-            allow_spin = cal_ok and 'spin' not in self.disabled and elapsed > 1.45
+            allow_spin = cal_ok and 'spin' not in self.disabled and elapsed > spin_delay
             if (cal_ok and (allow_local or allow_spin) and not proposal.line_valid and not proposal.source
-                    and not image.obs_side and elapsed > .85 and elapsed < 10.4 and room_ok
+                    and not image.obs_side and elapsed > sweep_delay and elapsed < 10.4 and room_ok
                     and (self.scan_start is not None or self.blank >= 3)):
                 if self.scan_start is None:
                     self.scan_start = now

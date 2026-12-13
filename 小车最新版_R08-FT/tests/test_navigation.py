@@ -140,7 +140,15 @@ class Navigation(unittest.TestCase):
         self.assertFalse(n.transmit(Mock(),self.line,n.epoch)[1])
         feed(rows*5+['TRACK','DRIVE T=300'])
         self.assertIsNone(json.loads(server.get_telemetry_json(snap['log_id']))['logs'])
-        self.assertFalse(n.switch_status()['token'])
+        # Fault stop keeps logs paused and UART TX off, but allows observe/live toggle once archive closes.
+        self.assertFalse(n.switch_status(recording=True)['token'])
+        tok = n.switch_status()['token']
+        self.assertTrue(tok)
+        self.assertTrue(n.switch_mode('observe', tok))
+        self.assertEqual(n.mode, 'observe')
+        self.assertFalse(n.transmit(Mock(), self.line, n.epoch)[1])
+        self.assertTrue(n.switch_mode('live', n.switch_status()['token']))
+        self.assertEqual(n.mode, 'live')
         feed(['SONAR AVOIDANCE | R08-FT | NAV2','WAIT ALL_BLACK G=00000000 ST=LOST'])
         self.assertFalse(n.fault_stop)
         self.assertTrue(n.switch_status()['token'])
@@ -459,19 +467,23 @@ class Navigation(unittest.TestCase):
         sources = {self.rescue(k).source for k in range(59)}
         for s in (MAP, SWEEP, SPIN):
             self.assertIn(s, sources)
-        # Also verify y=459 mm near mat border passes _room_reason at error=281 mm.
-        self.nav.pose[1] = 459.
-        from navigation import arrow
-        self.nav.clear.append((self.nav.received - .5, np.r_[self.nav.pose[:2] - 200. * arrow(self.nav.pose[2]), self.nav.pose[2]]))
-        self.assertIsNone(self.nav._room_reason(self.nav.received + .1))
-        # Excessive drift above 420 mm still locks out with accurate UNLOCALIZED reason.
+        # Relock-pending + cleared history + large error must NOT block ultrasonic-clear SWEEP/SPIN.
+        self.nav = Navigator('full', self.cal)
+        self.begin()
+        self.nav.relock_pending = True
+        self.nav.clear.clear()
         self.nav.error = 450.
-        cmd = self.rescue(60)
-        self.assertFalse(cmd.source or cmd.line_valid)
-        snap = self.nav.snapshot(1.4 + 60 * .04)
-        self.assertEqual(snap['block_reason'], 'UNLOCALIZED')
-        self.assertEqual(snap['strategy']['sweep']['reason'], 'UNLOCALIZED')
-        self.assertEqual(snap['strategy']['spin']['reason'], 'UNLOCALIZED')
+        sources2 = {self.rescue(k).source for k in range(59)}
+        self.assertIn(SWEEP, sources2)
+        self.assertIn(SPIN, sources2)
+        # Ultrasonic < 330 mm still enforces CLEARANCE; past route end still stops search.
+        cmd_close = self.rescue(60, dist=200)
+        self.assertFalse(cmd_close.source or cmd_close.line_valid)
+        self.assertEqual(self.nav.snapshot(1.4 + 60 * .04)['block_reason'], 'CLEARANCE')
+        self.nav.route_end = True
+        cmd_end = self.rescue(61, dist=900)
+        self.assertFalse(cmd_end.source or cmd_end.line_valid)
+        self.assertEqual(self.nav.snapshot(1.4 + 61 * .04)['block_reason'], 'UNLOCALIZED')
 
 
 if __name__=='__main__':
