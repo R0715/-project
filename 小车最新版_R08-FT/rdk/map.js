@@ -15,7 +15,7 @@ const paint=(id,values)=>{
 const legend={
   base:['原始图案','#647772'],line:['标准赛道','#142e32'],raw:['纯编码器','#be7c30'],
   fused:['融合位置','#146fd2'],seen:['相机观测','#08a57b'],memory:['短时记忆','#9656cf'],
-  obstacles:['障碍 / 疑似','#d3453e'],target:['回线参考','#e6af08'],scan:['扫描','#1aaebf'],
+  obstacles:['障碍 · 橙色为估计','#d3453e'],target:['回线参考','#e6af08'],scan:['扫描','#1aaebf'],
   uncertainty:['估计范围','#87acd2']
 }
 let course, local=false, current, replay=false, rows=[], playing=false, paused=false, clear=0, generation=0
@@ -23,7 +23,7 @@ const colors=key=>legend[key][1]
 const visible=key=>$('show-'+key).checked
 for(const [id,[name,color]] of Object.entries(legend)){
   const l=document.createElement('label'),c=document.createElement('input')
-  c.type='checkbox';c.id='show-'+id;c.style.accentColor=color;c.checked=true;c.onchange=draw
+  c.type='checkbox';c.id='show-'+id;c.style.accentColor=color;c.checked=true;c.onchange=()=>{draw();$('sideList').hidden=!visible('obstacles')||!current?.obstacles?.some(o=>o.track)}
   l.append(c,name);$('layers').append(l)
 }
 const bg=new Image()
@@ -35,6 +35,7 @@ function located(n){
   return !!(n.anchored&&n.pose&&n.localized!==false&&n.error<=155&&
     n.pose[0]>=0&&n.pose[0]<=6200&&n.pose[1]>=0&&n.pose[1]<=2000&&(n.online||n.ended))
 }
+const sideLabel=o=>({L:'左',R:'右'})[o.side]||'?'
 function draw(){
   if(!course||!canvas.clientWidth)return
   const n=current||{}, pose=n.pose, fixed=located(n)
@@ -60,7 +61,20 @@ function draw(){
     for(const p of [course.line,...course.bars])path(p,colors('line'),Math.max(2,20*z))
     for(const i of [0,...course.gates,course.line.length-1])dot(course.line[i],4/z,'#166661')
   }
-  if(!fixed)return
+  function drawObstacles(){
+    if(!visible('obstacles'))return
+    for(const o of n.obstacles||[]){
+      const pt=[o.x,o.y],r=Math.max(9/z,40)
+      if(o.track && course.line[o.station])path([course.line[o.station],pt],'#a56b30',1.6)
+      dot(pt,r+1.5/z,'white');dot(pt,r,o.confirmed?colors('obstacles'):'#ffbf64')
+      cx.save();cx.translate(...pt)
+      if(local&&fixed)cx.rotate(Math.PI/2+pose[2]*Math.PI/180)
+      cx.fillStyle=o.confirmed?'white':'#573206';cx.font='bold '+(12/z)+'px sans-serif'
+      cx.textAlign='center';cx.textBaseline='middle'
+      cx.fillText(o.track?sideLabel(o):o.confirmed?o.section:'?',0,0);cx.restore()
+    }
+  }
+  if(!fixed){drawObstacles();return}
   const p=pose.slice(0,2)
   if(visible('uncertainty'))dot(p,n.error,'#1682ff30')
   if(visible('raw'))path((n.trail||[]).map(a=>a.slice(3)),colors('raw'),2,[6,4])
@@ -79,12 +93,7 @@ function draw(){
   if((n.projected||n.calibrated)&&visible('seen'))path(n.seen,colors('seen'),4)
   if((n.projected||n.calibrated)&&visible('memory'))for(const a of n.memory||[])dot(a,3/z,colors('memory'))
   if(visible('target')&&n.target){path([p,n.target],colors('target'),3,[5,4]);dot(n.target,4/z,colors('target'))}
-  if(visible('obstacles'))for(const o of n.obstacles||[]){
-    const pt=[o.x,o.y],r=Math.max(6/z,42)
-    dot(pt,r+2/z,'white');dot(pt,r,o.confirmed?colors('obstacles'):'#eb951c')
-    cx.fillStyle='white';cx.font='bold '+(10/z)+'px sans-serif';cx.textAlign='center'
-    cx.fillText(o.confirmed?o.section:'?',o.x,o.y+3/z)
-  }
+  drawObstacles()
   cx.translate(...p);cx.rotate(pose[2]*Math.PI/180);cx.scale(1/z,1/z)
   cx.beginPath();cx.moveTo(15,0);cx.lineTo(-10,-9);cx.lineTo(-6,0);cx.lineTo(-10,9);cx.closePath()
   cx.lineWidth=2;cx.strokeStyle='white';cx.stroke();cx.fillStyle=n.online?'#146fd2':'#647772';cx.fill()
@@ -100,8 +109,22 @@ Object.assign(codes,{
   APPROACH:'接近障碍',BLOCK_F:'前方受阻',BLOCK_L:'左侧受阻',BLOCK_R:'右侧受阻',NEAR_F:'前方过近',NEAR_L:'左侧过近',NEAR_R:'右侧过近',
   POST_F:'回线后前方有障碍',POST_NEW:'回线后另一侧触发',POST_OLD:'回线后原侧触发',
   COVER:'黑线覆盖不足',EDGE:'边缘触线不稳',GAP:'空白段过长',INTERRUPT:'验线中断',INTERRUPTED:'救援中断',JUMP:'线位突变',MASK:'灰度分布异常',RANGE:'障碍距离不足',STEP:'轮位移异常',WHEEL:'车轮行程不足',STOP:'停车',TIMEOUT:'超时',RESET:'已重置',
-  MATCH:'与底图吻合',UNMATCHED:'未匹配',NONE:'无',memory:'短时记忆',map:'地图引导',sweep:'局部搜索',spin:'整周搜索'
+  MATCH:'与底图吻合',UNMATCHED:'未匹配',NONE:'无',memory:'短时记忆',map:'地图引导',sweep:'局部搜索',spin:'整周搜索',
+  CONFIRM:'等两帧确认',DELAY:'未到时机',EXPIRED:'记忆过期',GRAY_OK:'灰度记忆可用',
+  UNLOCALIZED:'定位不足',OBSTACLE:'正前方障碍',SCANNING:'扫线进行中',OBSERVE:'观察模式',STOP:'已停车'
 })
+const stratState={ACTIVE:'接管中',READY:'可用',DISABLED:'已禁用',BLOCKED:'拦截'}
+function strategyText(strat){
+  if(!strat)return '—'
+  const names=[['live','实时'],['mem','记忆'],['map','地图'],['sweep','扫线'],['spin','360°']]
+  return names.map(([k,label])=>{
+    const item=strat[k]
+    if(!item)return label+':—'
+    const s=stratState[item.state]||item.state
+    const r=item.reason&&item.reason!=='OK'?'('+(codes[item.reason]||item.reason)+')':''
+    return label+':'+s+r
+  }).join(' · ')
+}
 const explain=(x,dict=codes)=>dict[x]?dict[x]+' · '+x:x||'—'
 const visText=(x,mode)=>!x?'—':(x.startsWith('VIS=OK')?'接收正常':mode==='observe'?'观察模式未发送':'接收超时')+' · '+x
 function eventText(line,mode){
@@ -126,6 +149,9 @@ function render(n,v={},s={},logs=[]){
   put('time',n.ms?'T + '+((n.run_ms??n.ms)/1000).toFixed(2)+' s':n.ended||s.stopped?'已停车':'待发车')
   const fixed=located(n)
   paint('stats',{'轴心 X / Y · mm':fixed?n.pose.slice(0,2).join(' / '):'—','航向 · 右为 0°':fixed?n.pose[2]+'°':'—','预计误差尺度':fixed?n.error+' mm':'—','视觉横向修正':n.delta==null?'—':n.delta+' mm','视觉匹配 / 地标':(n.matches||0)+' / '+(n.landmarks||0),'已确认 / 候选':(n.obstacles||[]).filter(a=>a.confirmed).length+' / '+(n.obstacles||[]).filter(a=>!a.confirmed).length})
+  const obstacles=(n.obstacles||[]).filter(o=>o.track)
+  $('sideList').hidden=!obstacles.length||!visible('obstacles')
+  put('sideList','沿行驶方向　'+obstacles.map((o,i)=>(i+1)+' 号 '+(o.side==='?'?'待判侧':sideLabel(o)+'侧')).join('　·　'))
   const bits=(n.ended?s.gray:null)||n.mask||s.gray||'--------'
   $('channels').replaceChildren(...[...bits].map((a,i)=>{
     const el=document.createElement('span');el.textContent='C'+(i+1)
@@ -134,7 +160,7 @@ function render(n,v={},s={},logs=[]){
   }))
   const valid=v.valid??n.valid
   put('fps',replay?n.size?'已录制':'无摄像头':v.stale?'画面过期':v.camera?(v.healthy===false?'帧异常':Number(v.fps).toFixed(1)+' fps'):'相机离线')
-  paint('view',{'图像偏移':valid?(v.off??n.offset):n.ambiguous?'无法判别':'未检出','横线候选':n.finish_hint?'终点附近 · 待灰度确认':(v.fin??n.fin)?'有 · 待灰度确认':'无','前方走势':({left:'左弯',right:'右弯',straight:'直行'})[v.ahead||n.ahead]||'待确认','障碍方向':['未见','左','右','中'][v.obs??n.obs],'发送帧':v.tx===false||n.tx===false||n.mode==='observe'||(replay&&!n.size)?'未发送':'#'+(v.seq??n.seq??'—')})
+  paint('view',{'图像偏移':valid?(v.off??n.offset):n.ambiguous?'无法判别':'未检出','横线候选':n.finish_hint?'终点附近 · 待灰度确认':(v.fin??n.fin)?'有 · 待灰度确认':'无','前方走势':({left:'左弯',right:'右弯',straight:'直行'})[v.ahead||n.ahead]||'待确认','原检测框 · 画面位置':['未见','左','右','中'][v.obs??n.obs],'发送帧':v.tx===false||n.tx===false||n.mode==='observe'||(replay&&!n.size)?'未发送':'#'+(v.seq??n.seq??'—')})
   const used=n.used??s.used
   const ranges=(n.ranges||[]).map(a=>a===65535?'远':a||'未知').join(' / ')
   const state=s.state||n.state||(n.event?.startsWith('STOP ')?n.event:n.online?'DRIVING':n.ended?'STOP':'WAIT')
@@ -142,7 +168,9 @@ function render(n,v={},s={},logs=[]){
   paint('metrics',{'车辆状态':explain(state,states),'避障阶段':explain(n.online?n.phase:s.avoid||n.avoid||n.phase,phases),
     '避障故障':explain(s.fault||n.fault),'灰度 · 左至右':bits,
     '左右轮 PWM 指令':n.ended||(!n.online&&s.stopped)?'已停车':n.online?n.pwm.map(a=>a/10+'%').join(' / '):s.fresh?s.pwm:'无新指令',
-    '超声 L / F / R · mm':ranges||sonar,'授权 / RDK 建议':(n.allowed?'已授权':'未授权')+' · '+explain(n.proposal,control[n.proposal]?control:codes),
+    '超声 L / F / R · mm':ranges||sonar,'授权 / 建议 / 实际控制':(n.allowed?'已授权':'未授权')+' · 建议 '+explain(n.proposal,control[n.proposal]?control:codes)+' · 实际 '+explain(owner,control),
+    '救援策略 · 5 级门控':strategyText(n.strategy),
+    '主要拦截原因':explain(n.block_reason,codes),
     '本趟执行过的引导':Object.entries(control).filter(([k])=>used&({LIVE:1,MEM:2,MAP:4,SWEEP:8,SPIN:16}[k]||0)).map(a=>explain(a[0],control)).join(' / ')||'无',
     '交还循迹 / 当前扫描':(n.hands??s.handoffs??0)+' 次 · '+(n.angle||0)+'°',
     '避障触发':explain(s.trigger||n.trigger),'验线结果':explain(s.verify||n.verify),'引导状态':explain(s.why||n.why,reasons),'救援结果':explain(s.result||n.result),

@@ -383,6 +383,70 @@ static int32_t initial_out_yaw_mm(uint16_t front_mm, uint16_t inner_mm)
     return OUT_YAW_SMALL_MM;
 }
 
+static bool is_approach_trigger(const ObstacleAvoidance *avoidance)
+{
+    const char *trigger = avoidance->check_trigger;
+    return trigger != 0 && trigger[0] == 'A' && trigger[1] == 'P';
+}
+
+static uint16_t min_recorded_u16(uint16_t recorded, uint16_t candidate)
+{
+    return (recorded == 0u || candidate < recorded) ? candidate : recorded;
+}
+
+static uint16_t sensor_peek_mm(const ObstacleAvoidance *avoidance, unsigned sensor,
+                               uint32_t now, uint32_t since_ms)
+{
+    const AvoidanceRange *range = &avoidance->ranges[sensor];
+    if (!range->valid || now - range->sample_ms > AVOIDANCE_RANGE_MAX_AGE_MS ||
+        now - range->sample_ms >= now - since_ms) {
+        return UINT16_MAX;
+    }
+    return min_u16(range->mm, range->raw_mm);
+}
+
+static void record_scan_echoes(ObstacleAvoidance *avoidance, int32_t yaw_mm,
+                               uint32_t now, uint32_t since_ms)
+{
+    const int32_t wing_yaw = (int32_t)(SCAN_YAW_MM / 2);
+    const uint16_t front = sensor_peek_mm(avoidance, PA6_SONAR_FRONT, now, since_ms);
+    if (yaw_mm < -wing_yaw) {
+        const uint16_t right = sensor_peek_mm(avoidance, PA6_SONAR_RIGHT, now, since_ms);
+        const uint16_t sweep = min_u16(front, right);
+        if (sweep < UINT16_MAX) {
+            avoidance->scan_left_front_mm =
+                min_recorded_u16(avoidance->scan_left_front_mm, sweep);
+        }
+    } else if (yaw_mm > wing_yaw) {
+        const uint16_t left = sensor_peek_mm(avoidance, PA6_SONAR_LEFT, now, since_ms);
+        const uint16_t sweep = min_u16(front, left);
+        if (sweep < UINT16_MAX) {
+            avoidance->scan_right_front_mm =
+                min_recorded_u16(avoidance->scan_right_front_mm, sweep);
+        }
+    } else if (front < UINT16_MAX) {
+        avoidance->scan_center_front_mm =
+            min_recorded_u16(avoidance->scan_center_front_mm, front);
+    }
+}
+
+static AvoidanceCommand enter_scan(ObstacleAvoidance *avoidance, uint32_t now,
+                                   int32_t left_mm, int32_t right_mm,
+                                   uint16_t front_hint, uint16_t left, uint16_t right)
+{
+    avoidance->pass_mm = front_hint > 400u ? 400u : front_hint;
+    avoidance->scan_stage = 0u;
+    avoidance->scan_trims = 0u;
+    avoidance->scan_line_hint = 0;
+    avoidance->scan_dwell_ms = now;
+    avoidance->scan_left_front_mm = UINT16_MAX;
+    avoidance->scan_right_front_mm = UINT16_MAX;
+    avoidance->scan_center_front_mm = UINT16_MAX;
+    avoidance->scan_left_side_mm = left;
+    avoidance->scan_right_side_mm = right;
+    return enter(avoidance, AVOID_SCAN, now, left_mm, right_mm);
+}
+
 static AvoidanceCommand enter_turn_out(ObstacleAvoidance *avoidance, int8_t side, uint16_t front_mm,
                                        uint32_t now, int32_t left_mm, int32_t right_mm)
 {
@@ -515,6 +579,12 @@ static AvoidanceCommand check_obstacle(ObstacleAvoidance *avoidance, uint32_t no
             avoidance->ranges[PA6_SONAR_RIGHT].mm <= SIDE_TRIGGER_MM + RELEASE_MARGIN_MM) {
             return brake;
         }
+        if (is_approach_trigger(avoidance) && avoidance->approach_range_mm <= 320u) {
+            const uint16_t left = effective_range_mm(&avoidance->ranges[PA6_SONAR_LEFT]);
+            const uint16_t right = effective_range_mm(&avoidance->ranges[PA6_SONAR_RIGHT]);
+            return enter_scan(avoidance, now, left_mm, right_mm,
+                              avoidance->approach_range_mm, left, right);
+        }
         return enter(avoidance, AVOID_FOLLOW, now, left_mm, right_mm);
     }
     const uint16_t front_now = effective_range_mm(&avoidance->ranges[PA6_SONAR_FRONT]);
@@ -574,16 +644,7 @@ static AvoidanceCommand check_obstacle(ObstacleAvoidance *avoidance, uint32_t no
     }
 
     /* No clear bypass side: scan both directions and return to the starting heading. */
-    avoidance->pass_mm = front_now > 400u ? 400u : front_now;
-    avoidance->scan_stage = 0u;
-    avoidance->scan_trims = 0u;
-    avoidance->scan_line_hint = 0;
-    avoidance->scan_dwell_ms = now;
-    avoidance->scan_left_front_mm = front_now;
-    avoidance->scan_right_front_mm = front_now;
-    avoidance->scan_left_side_mm = left;
-    avoidance->scan_right_side_mm = right;
-    return enter(avoidance, AVOID_SCAN, now, left_mm, right_mm);
+    return enter_scan(avoidance, now, left_mm, right_mm, front_now, left, right);
 }
 
 static int16_t pivot_pwm(int32_t error_mm, int16_t max_pwm)
@@ -920,6 +981,7 @@ static AvoidanceCommand scan_in_place(ObstacleAvoidance *avoidance, const LineFo
 
     switch (avoidance->scan_stage) {
     case 0u:
+        record_scan_echoes(avoidance, yaw_mm, now, avoidance->phase_ms);
         if (yaw_mm < -15 && line_recaptured(line) && (line->black_mask & 0x0Fu) != 0u) {
             avoidance->scan_line_hint = -1;
         }
@@ -932,18 +994,23 @@ static AvoidanceCommand scan_in_place(ObstacleAvoidance *avoidance, const LineFo
         return brake;
 
     case 1u:
+        record_scan_echoes(avoidance, yaw_mm, now, avoidance->scan_dwell_ms);
         if (line_recaptured(line) && (line->black_mask & 0x0Fu) != 0u) {
             avoidance->scan_line_hint = -1;
         }
         if (now - avoidance->scan_dwell_ms >= SCAN_DWELL_MS) {
             /* At -48 deg left scan, right (+30 deg) sonar points -18 deg forward-left,
              * whereas left (-30 deg) sonar points -78 deg off-track and must not pollute side clearance. */
-            avoidance->scan_left_front_mm = min_u16(front_now, right_now);
+            if (avoidance->scan_left_front_mm == 0u || avoidance->scan_left_front_mm == UINT16_MAX) {
+                avoidance->scan_left_front_mm = min_u16(front_now, right_now);
+            }
             avoidance->scan_stage = 2u;
+            avoidance->scan_dwell_ms = now;
         }
         return brake;
 
     case 2u:
+        record_scan_echoes(avoidance, yaw_mm, now, avoidance->scan_dwell_ms);
         if (yaw_mm > 15 && line_recaptured(line) && (line->black_mask & 0xF0u) != 0u) {
             avoidance->scan_line_hint = avoidance->scan_line_hint < 0 ? 0 : 1;
         }
@@ -956,17 +1023,22 @@ static AvoidanceCommand scan_in_place(ObstacleAvoidance *avoidance, const LineFo
         return brake;
 
     case 3u:
+        record_scan_echoes(avoidance, yaw_mm, now, avoidance->scan_dwell_ms);
         if (line_recaptured(line) && (line->black_mask & 0xF0u) != 0u) {
             avoidance->scan_line_hint = avoidance->scan_line_hint < 0 ? 0 : 1;
         }
         if (now - avoidance->scan_dwell_ms >= SCAN_DWELL_MS) {
             /* At +48 deg right scan, left (-30 deg) sonar points +18 deg forward-right. */
-            avoidance->scan_right_front_mm = min_u16(front_now, left_now);
+            if (avoidance->scan_right_front_mm == 0u || avoidance->scan_right_front_mm == UINT16_MAX) {
+                avoidance->scan_right_front_mm = min_u16(front_now, left_now);
+            }
             avoidance->scan_stage = 4u;
+            avoidance->scan_dwell_ms = now;
         }
         return brake;
 
     case 4u:
+        record_scan_echoes(avoidance, yaw_mm, now, avoidance->scan_dwell_ms);
         if (!pivot_to(yaw_mm, 0, &cmd)) {
             return cmd;
         }
@@ -976,6 +1048,7 @@ static AvoidanceCommand scan_in_place(ObstacleAvoidance *avoidance, const LineFo
         return brake;
 
     case 5u:
+        record_scan_echoes(avoidance, yaw_mm, now, avoidance->scan_dwell_ms);
         /* Wheel inertia can carry the chassis past zero after braking.
          * A side reading at that heading is not a centered clearance. */
         if (now - avoidance->scan_dwell_ms < SCAN_SETTLE_MS) return brake;
@@ -992,6 +1065,7 @@ static AvoidanceCommand scan_in_place(ObstacleAvoidance *avoidance, const LineFo
         return brake;
 
     case 6u:
+        record_scan_echoes(avoidance, yaw_mm, now, avoidance->scan_dwell_ms);
         if (now - avoidance->scan_dwell_ms >= SCAN_TRIM_MS ||
             (yaw_mm >= -SCAN_CENTER_TOL_MM && yaw_mm <= SCAN_CENTER_TOL_MM)) {
             avoidance->scan_stage = 5u;
@@ -1002,6 +1076,7 @@ static AvoidanceCommand scan_in_place(ObstacleAvoidance *avoidance, const LineFo
                           : drive(-SCAN_TRIM_PWM, SCAN_TRIM_PWM);
 
     default:
+        record_scan_echoes(avoidance, yaw_mm, now, avoidance->scan_dwell_ms);
         if (now - avoidance->ranges[PA6_SONAR_LEFT].sample_ms >= now - avoidance->scan_dwell_ms ||
             now - avoidance->ranges[PA6_SONAR_FRONT].sample_ms >= now - avoidance->scan_dwell_ms ||
             now - avoidance->ranges[PA6_SONAR_RIGHT].sample_ms >= now - avoidance->scan_dwell_ms) {
@@ -1010,9 +1085,13 @@ static AvoidanceCommand scan_in_place(ObstacleAvoidance *avoidance, const LineFo
         {
             const uint16_t left_clearance = min_u16(avoidance->scan_left_side_mm, left_now);
             const uint16_t right_clearance = min_u16(avoidance->scan_right_side_mm, right_now);
+            const uint16_t scan_center = avoidance->scan_center_front_mm == 0u
+                                             ? UINT16_MAX
+                                             : avoidance->scan_center_front_mm;
             if (front_now > FRONT_TRIGGER_MM + RELEASE_MARGIN_MM &&
                 avoidance->scan_left_front_mm > FRONT_TRIGGER_MM + RELEASE_MARGIN_MM &&
                 avoidance->scan_right_front_mm > FRONT_TRIGGER_MM + RELEASE_MARGIN_MM &&
+                scan_center > FRONT_TRIGGER_MM + RELEASE_MARGIN_MM &&
                 left_clearance >= FREE_SIDE_MM &&
                 right_clearance >= FREE_SIDE_MM &&
                 recent_close_mm(&avoidance->ranges[PA6_SONAR_FRONT], now) == UINT16_MAX &&
@@ -1069,7 +1148,12 @@ static AvoidanceCommand scan_in_place(ObstacleAvoidance *avoidance, const LineFo
                     }
                 }
             }
-            return enter_turn_out(avoidance, chosen_side, avoidance->pass_mm, now, left_mm, right_mm);
+            uint16_t pass_front = min_u16(avoidance->pass_mm, min_u16(front_now, scan_center));
+            if (pass_front > FRONT_TRIGGER_MM + RELEASE_MARGIN_MM) {
+                pass_front = min_u16(pass_front, min_u16(avoidance->scan_left_front_mm,
+                                                         avoidance->scan_right_front_mm));
+            }
+            return enter_turn_out(avoidance, chosen_side, pass_front, now, left_mm, right_mm);
         }
     }
 }

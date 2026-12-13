@@ -646,8 +646,29 @@ static void test_navigation_commands(void)
     assert(!strcmp(avoidance.rescue_exit,"CLEARANCE"));
 }
 
+static void test_check_cancel_preserves_nonzero_probe_pwm(void)
+{
+    start_tracking();
+    assert(pwm_left == 280 && pwm_right == 280);
+    detect_front_obstacle();
+
+    /* False alarm clears back to FOLLOW, then immediate line loss probes at nonzero PWM. */
+    set_range(PA6_SONAR_FRONT, PA6_SONAR_CLEAR, 4000u);
+    next_reading(PA6_SONAR_FRONT);
+    advance(45u);
+    next_reading(PA6_SONAR_FRONT);
+    advance(SAMPLE_MS);
+    assert(avoidance.phase == AVOID_FOLLOW && run_state == DRIVING);
+
+    set_gray(0u, 0u);
+    advance(LINE_LOSS_CONFIRM_MS + SAMPLE_MS);
+    assert(run_state == DRIVING && recovery_phase == RECOVERY_PROBE);
+    assert(pwm_left == 250 && pwm_right == 250);
+}
+
 int main(void)
 {
+    test_check_cancel_preserves_nonzero_probe_pwm();
     test_finish_two_bypasses();
     test_navigation_commands();
     test_camera_recovery();

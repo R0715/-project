@@ -401,7 +401,10 @@ static void begin_probe(void)
     uint8_t left = last_left_percent;
     uint8_t right = last_right_percent;
     const uint8_t peak = left > right ? left : right;
-    if (peak > PROBE_PWM_PERCENT) {
+    if (peak == 0u) {
+        left = PROBE_PWM_PERCENT;
+        right = PROBE_PWM_PERCENT;
+    } else if (peak > PROBE_PWM_PERCENT) {
         /* Reduce both requests together to keep turning toward the line. */
         left = (uint8_t)((unsigned)left * PROBE_PWM_PERCENT / peak);
         right = (uint8_t)((unsigned)right * PROBE_PWM_PERCENT / peak);
@@ -686,8 +689,10 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
             return false;
         }
         avoidance_had_control = true;
-        last_left_percent = 0u;
-        last_right_percent = 0u;
+        if (avoidance.phase != AVOID_CHECK && avoidance.phase != AVOID_SCAN) {
+            last_left_percent = 0u;
+            last_right_percent = 0u;
+        }
         /* SysTick can stop the car immediately before this motor command. */
         const uint32_t mask = __get_PRIMASK();
         __disable_irq();

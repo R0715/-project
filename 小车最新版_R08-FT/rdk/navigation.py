@@ -5,6 +5,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from math import atan2, cos, sin, pi, hypot, degrees
 from pathlib import Path
+from statistics import median
 import json
 import re
 import secrets
@@ -22,7 +23,7 @@ LINE = np.array(COURSE['line'])
 DOTS = np.array(COURSE['dots'])
 PHASES = "FOLLOW CHECK SCAN TURN_OUT SHIFT_OUT ALIGN PASS TURN_IN REJOIN STOPPED VERIFY RESCUE".split()
 SOURCES = {0:'LOCAL', 1:'LIVE', 2:'MEM', 4:'MAP', 8:'SWEEP', 16:'SPIN'}
-FOLLOW, VERIFY, RESCUE = 0, 10, 11
+FOLLOW, CHECK, SCAN, TURN_OUT, VERIFY, RESCUE = 0, 1, 2, 3, 10, 11
 
 
 @dataclass(frozen=True)
@@ -173,8 +174,8 @@ class Navigator:
         self.geo = CameraGeometry(calibration)
         self.mode = mode
         self.web_modes = False
-        # An unverified measurement may be evaluated with motor TX disabled.
-        self.projected = self.geo.calibrated or (mode=='observe' and self.geo.H is not None)
+        # Unverified calibration may assist visualization/local tracking, never map/sweep/spin steering.
+        self.projected = bool(self.geo.calibrated or (mode in ('observe','live') and self.geo.H is not None))
         self.disabled = set(disable)
         self.reset()
 
@@ -206,6 +207,11 @@ class Navigator:
             self.error = 35.
             self.path = 0.
             self.obstacles = []
+            self.clearance_points = []
+            self.approach = deque(maxlen=24)
+            self.marker = None
+            self.check_at = -100.
+            self.check_progress = -100
             self.history = deque(maxlen=1600)
             self.gray = deque(maxlen=12)
             self.clear = deque(maxlen=75)
@@ -226,15 +232,21 @@ class Navigator:
 
     def camera_lost(self):
         with self.lock:
+            self.approach.clear()
             self.camera = deque(maxlen=12)
             self.gray.clear()
             self.fov = []
             self.target = None
             self.proposal = 'NO_CAMERA'
             self.candidate = 'NONE'
+            self.block_reason = 'NO_CAMERA'
+            self.strategy = {k: dict(state='BLOCKED', reason='NO_CAMERA')
+                             for k in ('live','mem','map','sweep','spin')}
             self.last_frame = -100.
             self.streak = self.blank = 0
             self.last_off = None
+            self.rescue_ribbon_streak = 0
+            self.rescue_last_off = None
             self.delta = 0.
             self.observed = 0
             self.blocked_window = self.window is not None
@@ -262,7 +274,7 @@ class Navigator:
                 return False
             if mode != self.mode:
                 self.mode = mode
-                self.projected = self.geo.calibrated or (mode=='observe' and self.geo.H is not None)
+                self.projected = bool(self.geo.calibrated or (mode in ('observe','live') and self.geo.H is not None))
                 self.epoch += 1
                 self.token = secrets.token_hex(16)
                 self.camera_lost()
@@ -398,8 +410,20 @@ class Navigator:
                 self.blocked_window = False
             elif not n.window:
                 self.window = None
-            if n.phase == 1 and (not old or old.phase != 1):
+            if n.phase == CHECK and (not old or old.phase != CHECK):
                 self.n_obstacle += 1
+            if n.phase in (CHECK,SCAN):
+                if self.marker and (now-self.check_at>1.2 or abs(self.progress-self.check_progress)>20):
+                    self.marker = None
+                    self.approach.clear()
+                self.check_at, self.check_progress = now,self.progress
+                self._plot_obstacle(now)
+            elif n.phase!=FOLLOW or (self.marker and
+                    (now-self.check_at>1.2 or abs(self.progress-self.check_progress)>20)):
+                # Freeze the marker on turn-out. A short CHECK -> FOLLOW -> CHECK
+                # on the same approach, without an actual bypass, keeps one marker.
+                self.approach.clear()
+                self.marker = None
             if n.active in (8,16):
                 self.scan_angles.append([round(degrees(self.pose[2]),1),n.active,*xy(self.pose)])
                 self.scan_angles = self.scan_angles[-300:]
@@ -425,8 +449,8 @@ class Navigator:
                 self.history.append([n.ms,*xy(self.pose),*xy(self.raw)])
             return n
 
-    def _localized(self):
-        return bool(self.anchored and not self.route_end and self.error<=155 and
+    def _localized(self, max_error=155.):
+        return bool(self.anchored and not self.route_end and self.error<=max_error and
                     0<=self.pose[0]<=6200 and 0<=self.pose[1]<=2000)
 
     def _advance_route(self,n,ds,turn):
@@ -517,7 +541,8 @@ class Navigator:
                 self.seen=0
             elif not consistent:
                 self.error=min(650.,self.error+9.)
-        self.gray.append((now,self.path,self.pose[2],body(self.pose,off,self.geo.lead)))
+        self.gray.append((now,self.path,self.raw[2],body(self.raw,off,self.geo.lead),
+                          body(self.pose,off,self.geo.lead)))
 
     def _landmark(self, red):
         if not self.anchored or not self.projected or self.error>140:
@@ -536,7 +561,9 @@ class Navigator:
                 self.landmarks += 1
                 return
 
-    def _obstacle(self, box, now):
+    def _remember_clearance(self,box,now):
+        # Original sonar/camera exclusion points for _room. Never thin these
+        # with the more selective display-only filter.
         if box is None or not self.nav or not self._localized():
             return
         x,y,w,h = box
@@ -555,24 +582,117 @@ class Navigator:
         j,dist = nearest(pos,self.progress,16,110)
         if dist>215 or j<28 or j>=len(LINE)-27:
             return
-        side = 'R' if (pos-LINE[j])@arrow(tangent(j)+pi/2)>0 else 'L'
-        match = next((o for o in self.obstacles if hypot(o['x']-pos[0],o['y']-pos[1])<155),None)
+        match = next((o for o in self.clearance_points if hypot(o['x']-pos[0],o['y']-pos[1])<155),None)
         if match is None:
+            if len(self.clearance_points)>=20:
+                return
+            match = dict(x=float(pos[0]),y=float(pos[1]),last=-1.)
+            self.clearance_points.append(match)
+        if now-match['last']>=.105:
+            for k,v in zip(('x','y'),pos):
+                match[k] = round(.65*match[k]+.35*float(v),1)
+            match['last'] = now
+
+    def _line_contact(self,foot,ribbon):
+        """Signed distance to the observed stripe, in the camera's ground plane.
+        Both coordinates rotate together during a yaw sweep. Positive is right.
+        """
+        if len(ribbon)<5 or self.geo.H is None:
+            return None
+        points = self.geo.project(ribbon)
+        points = points[(points[:,1]>=90)&(points[:,1]<=625)&(abs(points[:,0])<410)]
+        if len(points)<5:
+            return None
+        # Fit the local direction only, keeping bends in the rest of the ribbon.
+        right,depth = foot
+        k = int(np.argmin(abs(points[:,1]-depth)))
+        if abs(points[k,1]-depth)>38:
+            return None
+        local = points[max(0,k-3):k+4]
+        dr,df = local[-1]-local[0]
+        if df<12 or abs(dr)>2.5*df:
+            return None
+        length = hypot(dr,df)
+        residual = ((local[:,0]-local[0,0])*df-(local[:,1]-local[0,1])*dr)/length
+        if max(abs(residual))>18:
+            return None
+        delta = foot-points[k]
+        cross = float((delta[0]*df-delta[1]*dr)/length)
+        if not 28<=abs(cross)<=210:
+            return None
+        # The projected path length to the foot of the normal is more stable
+        # on a bend than extrapolating the current vehicle heading.
+        arc = hypot(*points[0])+sum(np.linalg.norm(np.diff(points[:k+1],axis=0),axis=1))
+        arc += clip(float((delta[0]*dr+delta[1]*df)/length),90.)
+        return arc,cross
+
+    def _obstacle(self,box,ribbon,now):
+        # This evidence never enters a steering decision. Do not accumulate
+        # observations of an obstacle passing down the side during the bypass.
+        n = self.nav
+        if (box is None or not n or n.phase not in (FOLLOW,CHECK,SCAN) or n.recovery
+                or not self._localized() or self.geo.H is None
+                or (self.approach and now-self.approach[-1][0]<.085)):
+            return
+        x,y,w,h = box
+        foot = self.geo.project([(x+w/2,y+h-1)])[0]
+        right,depth = foot
+        if not 100<depth<565 or abs(right)>300:
+            return
+        # Sonar is a range check, not a vote for left or right. A clipped base
+        # may be nearer than the bottom edge of the camera image.
+        bearing = atan2(right,depth)
+        if not any(0<r<570 and abs(bearing-a*pi/180)<.58 and
+                   abs(hypot(right,depth-self.geo.sonar)-r)<max(125.,r*.4)
+                   for a,r in zip(self.geo.angles,n.ranges)):
+            return
+        contact = self._line_contact(foot,ribbon)
+        arc,cross = contact if contact else (float(depth),None)
+        j = round(self.progress+arc/10)
+        if 28<=j<len(LINE)-27:
+            self.approach.append((now,j,cross))
+            if n.phase in (CHECK,SCAN):
+                self._plot_obstacle(now)
+
+    def _plot_obstacle(self,now):
+        if not self.anchored or self.route_end:
+            return
+        while self.approach and now-self.approach[0][0]>1.9:
+            self.approach.popleft()
+        # Only publish a physical encounter after STM32 checks a close object.
+        votes = [(j,d) for _,j,d in self.approach if -5<=j-self.progress<=47]
+        if len(votes)<2:
+            return
+        j0 = median(j for j,_ in votes)
+        votes = [(j,d) for j,d in votes if abs(j-j0)<=16]
+        if len(votes)<2:
+            return
+        measured = [(j,d) for j,d in votes if d is not None]
+        left = [(j,d) for j,d in measured if d<0]
+        right = [(j,d) for j,d in measured if d>0]
+        strongest = left if len(left)>len(right) else right
+        clear = len(strongest)>=2 and len(strongest)*4>=len(measured)*3
+        if self.marker is None:
             if len(self.obstacles)>=20:
                 return
-            match = dict(x=float(pos[0]),y=float(pos[1]),hits=0,last=-1.,confirmed=False)
-            self.obstacles.append(match)
-        if now-match['last']<.105:
+            self.marker = dict(track=True,side='?',hits=0)
+            self.obstacles.append(self.marker)
+        mark = self.marker
+        if mark['side']!='?' and (not clear or (strongest is left)!=(mark['side']=='L')):
             return
-        for k,v in zip(('x','y'),pos):
-            match[k] = round(.65*match[k]+.35*float(v),1)
-        match.update(hits=match['hits']+1,last=now,side=side,
-                     section=1+sum(j>=g for g in COURSE['gates']))
-        match['confirmed'] = match['hits']>=3 and self.error<110 and self.geo.calibrated
-
+        if len(votes)<mark['hits']:
+            return
+        side = ('L' if strongest is left else 'R') if clear else '?'
+        j = round(median(i for i,_ in (strongest if clear else votes)))
+        offset = float(median(d for _,d in strongest)) if clear else 0.
+        pos = LINE[j]+offset*arrow(tangent(j)+pi/2)
+        mark.update(x=round(float(pos[0]),1),y=round(float(pos[1]),1),side=side,
+                    hits=len(votes),votes=len(strongest),station=j,offset=round(offset,1),
+                    section=1+sum(j>=g for g in COURSE['gates']),
+                    confirmed=len(votes)>=3 and self.error<110 and self.geo.calibrated)
 
     def _map_offset(self):
-        if not self._localized() or self.relock_pending or self.seen<8:
+        if not self._localized(320.) or self.relock_pending or self.seen<8:
             return None
         j, dist = nearest(self.pose[:2],self.progress,4,65)
         if dist>315 or j>=len(LINE)-24 or abs(wrap(tangent(j)-self.pose[2]))>1.2:
@@ -584,12 +704,13 @@ class Navigator:
         self.target = xy(target)
         return round(clip(145*atan2(right,forward),100))
 
-    def _bearing(self,items,now):
+    def _bearing(self,items,now,pose=None):
+        p = self.pose if pose is None else pose
         theta = []
-        for stamp,path,head,pt in reversed(items):
-            if now-stamp>.62 or self.path-path>120 or abs(wrap(self.pose[2]-head))>.75:
+        for stamp,path,head,pt,*_ in reversed(items):
+            if now-stamp>.62 or self.path-path>120 or abs(wrap(p[2]-head))>.75:
                 break
-            right,fwd = relative(self.pose,pt)
+            right,fwd = relative(p,pt)
             if fwd>25 and abs(right)<fwd*1.7:
                 theta.append(atan2(right,fwd))
                 if len(theta)==2:
@@ -598,21 +719,45 @@ class Navigator:
                     break
         return None
 
-    def _room(self,now):
+    def _room_reason(self,now):
         # Require recently traversed clear ground behind the axle too.
         # Cannot certify an unobserved or changing environment.
-        if not self._localized() or self.relock_pending or min(self.nav.ranges)<330:
-            return False
-        if min(*self.pose[:2],6200-self.pose[0],2000-self.pose[1]) < 210+self.error:
-            return False
-        if any(hypot(o['x']-self.pose[0],o['y']-self.pose[1])<285 for o in self.obstacles):
-            return False
+        if not self.geo.calibrated:
+            return 'UNCALIBRATED'
+        if not self._localized(420.) or self.relock_pending:
+            return 'UNLOCALIZED'
+        if min(self.nav.ranges)<330:
+            return 'CLEARANCE'
+        if min(*self.pose[:2],6200-self.pose[0],2000-self.pose[1]) < 210+min(self.error,200.):
+            return 'CLEARANCE'
+        if any(hypot(o['x']-self.pose[0],o['y']-self.pose[1])<285 for o in self.clearance_points):
+            return 'CLEARANCE'
         if not self.clear or now-self.clear[0][0]<.30:
-            return False
-        return self.scan_start is not None or any(
-            now-t<2.6 and 170 < np.linalg.norm(p[:2]-self.pose[:2]) < 370
-            and abs(wrap(p[2]-self.pose[2]))<.55 and relative(self.pose,p[:2])[1]<-140
-            for t,p in self.clear)
+            return 'CLEARANCE'
+        if not (self.scan_start is not None or any(
+                now-t<2.6 and 170 < np.linalg.norm(p[:2]-self.pose[:2]) < 370
+                and abs(wrap(p[2]-self.pose[2]))<.55 and relative(self.pose,p[:2])[1]<-140
+                for t,p in self.clear)):
+            return 'CLEARANCE'
+        return None
+
+    def _room(self,now):
+        return self._room_reason(now) is None
+
+    @staticmethod
+    def _rescue_ribbon_offset(ribbon):
+        """RESCUE 授权期内对已通过线宽与白布校验、但偏远或偏斜的黑线提供保守引导。"""
+        if len(ribbon) < 8:
+            return None
+        ys = [int(y) for _, y in ribbon]
+        bottom, top = max(ys), min(ys)
+        if bottom < 90 or bottom - top < 24:
+            return None
+        low = sorted(ribbon, key=lambda pt: pt[1], reverse=True)[:3]
+        high = sorted(ribbon, key=lambda pt: pt[1])[:3]
+        near_x = float(np.median([pt[0] for pt in low]))
+        far_x = float(np.median([pt[0] for pt in high]))
+        return int(round(clip(((3.0 * near_x + far_x) / 4.0 - 160.0) * 100.0 / 160.0, 85.0)))
 
     def _camera_fit(self,points,red,now):
         self.fov = [xy(body(self.pose,r,f)) for r,f in points]
@@ -622,7 +767,8 @@ class Navigator:
         near,far = np.array(self.fov[0]), np.array(self.fov[-1])
         j,d = nearest(near,self.progress,10,70)
         k,e = nearest(far,j,10,65)
-        good = (self._localized() and self.seen>=6 and self.error<155 and k>j+2 and
+        err_cap = 260. if (n.window or self.scan_start is not None) else 155.
+        good = (self._localized(err_cap) and self.seen>=6 and k>j+2 and
                 d<100 and e<145 and abs(wrap(self.pose[2]-tangent(j)))<1.12)
         if good and self.streak>=2 and n.phase==FOLLOW and not n.recovery:
             # Cross-track only, never move the longitudinal estimate to a
@@ -636,6 +782,8 @@ class Navigator:
                 turn = wrap(atan2(expected[1],expected[0])-atan2(measured[1],measured[0]))
                 if abs(turn)<.45:
                     self.pose[2] = wrap(self.pose[2]+.05*turn)
+                if d < self.error:
+                    self.error = max(28., 0.90*self.error + 0.10*d)
                 self.delta = amount
                 self.observed += 1
                 if self.streak>=4 and self.seen>=10:
@@ -645,13 +793,14 @@ class Navigator:
             self.camera.append((now,self.path,self.pose[2],(2*near+far)/3))
         return good
 
-    def decide(self, image, ribbon, box=None, red=(), ambiguous=False, healthy=True, now=None):
+    def decide(self, image, ribbon, box=None, red=(), ambiguous=False, healthy=True, now=None, *, map_box=None, hard_ambiguous=None):
         """Return a wire suggestion. Only confirmed STM32 commands count as use."""
         now = time.monotonic() if now is None else now
         with self.lock:
             blank = VisionDecision(speed_hint=0)
             self.delta = 0.
             self.target = None
+            hard_ambig = bool(ambiguous if hard_ambiguous is None else hard_ambiguous)
             if not healthy:
                 self.camera_lost()
                 return blank
@@ -661,6 +810,8 @@ class Navigator:
                 self.camera.clear()
                 self.streak = self.blank = 0
                 self.last_off = None
+                self.rescue_ribbon_streak = 0
+                self.rescue_last_off = None
             self.last_frame = now
             n = self.nav
             fresh = n and not self.finished and 0 <= now-self.received <= .18
@@ -670,76 +821,208 @@ class Navigator:
                 self.camera.clear()
                 self.fov = []
                 self.proposal = 'NO_NAV'
+                self.block_reason = 'STOP' if self.finished else 'NO_NAV'
+                self.strategy = {k: dict(state='BLOCKED', reason=self.block_reason)
+                                 for k in ('live','mem','map','sweep','spin')}
                 if n and self.window is not None:
                     self.blocked_window = True
                 # Compatibility only for the old firmware without NAV2.
                 return image if self.mode=='live' and n is None and not self.finished else blank
-            if image.finish_line and self.progress>=len(LINE)-45 and self._localized():
+            if image.finish_line and self.progress>=len(LINE)-45 and self._localized(260.):
                 self.bar_ms=n.ms
-            self._obstacle(box,now)
+            self._remember_clearance(box,now)
+            self._obstacle(map_box,ribbon if image.line_valid and not ambiguous and not image.finish_line else (),now)
             strong = (image.line_valid and not ambiguous and not image.finish_line
                       and abs(image.line_offset)<=100 and len(ribbon)>=2)
             stable = strong and self.last_off is not None and abs(image.line_offset-self.last_off)<=32
             self.streak = (self.streak+1 if stable else 1) if strong else 0
             self.last_off = image.line_offset if strong else None
             self.blank = 0 if strong else self.blank+1
+            rescue_off = None
+            if (not strong and not hard_ambig and not image.finish_line
+                    and not image.obs_side and n.window is not None and n.allowed):
+                rescue_off = self._rescue_ribbon_offset(ribbon)
+            if rescue_off is not None:
+                rescue_stable = (self.rescue_last_off is not None
+                                 and abs(rescue_off - self.rescue_last_off) <= 25)
+                self.rescue_ribbon_streak = self.rescue_ribbon_streak + 1 if rescue_stable else 1
+                self.rescue_last_off = rescue_off
+            else:
+                self.rescue_ribbon_streak = 0
+                self.rescue_last_off = None
             points = self.geo.project(ribbon) if strong else []
             points = [(r,f) for r,f in points if 65<=f<=650 and abs(r)<=500]
             match = self._camera_fit(points,red,now)
             if strong:
                 self.candidate = 'MATCH' if match else 'UNMATCHED'
             offset = self._map_offset()
-            if ambiguous or image.finish_line or image.obs_side==3:
+            if hard_ambig or image.finish_line or image.obs_side==3:
                 self.camera.clear()
                 self.gray.clear()
+                self.rescue_ribbon_streak = 0
+                self.rescue_last_off = None
                 self.candidate = self.proposal = 'AMBIG'
+                self.block_reason = 'AMBIG'
+                self.strategy = {k: dict(state='BLOCKED', reason='AMBIG')
+                                 for k in ('live','mem','map','sweep','spin')}
                 return blank
-            if self.mode=='live':
-                return blank if self.blocked_window else image
+            cal_ok = bool(self.geo.calibrated)
+            if self.mode=='full' and (not self.projected or not cal_ok):
+                self.proposal = 'UNCALIBRATED'
+                self.block_reason = 'UNCALIBRATED'
+                self.strategy = {k: dict(state='BLOCKED', reason='UNCALIBRATED')
+                                 for k in ('live','mem','map','sweep','spin')}
+                return blank
+
+            elapsed = (now - self.window) if self.window is not None else 0.0
+            a = self._bearing(self.gray, now, self.raw)
+            b = self._bearing(self.camera, now, self.pose) if cal_ok else None
+            conflict = a is not None and b is not None and abs(a - b) > 0.5
+            bearing = b if b is not None else a
+            room_why = self._room_reason(now)
+            room_ok = room_why is None
+
+            strat = {}
+            # 1) LIVE
+            live_need_match = cal_ok and self.scan_start is not None
+            rescue_live_ok = (rescue_off is not None and self.rescue_ribbon_streak >= 3
+                              and self.scan_start is None)
+            live_ok = bool(strong and (
+                (match and self.streak>=3 and abs(image.line_offset)<50) if live_need_match else
+                (self.streak>=3 and abs(image.line_offset)<55) if self.scan_start is not None else
+                self.streak>=2)) or rescue_live_ok
+            if live_ok:
+                strat['live'] = dict(state='READY', reason='RESCUE_RIBBON' if rescue_live_ok else 'OK')
+            elif strong or rescue_off is not None:
+                strat['live'] = dict(state='BLOCKED', reason='UNMATCHED' if (live_need_match and not match) else 'CONFIRM')
+            else:
+                strat['live'] = dict(state='BLOCKED', reason='AMBIG' if ambiguous else 'NO_LINE')
+
+            # 2) MEM (gray odometry always available; camera projection requires calibrated mat)
+            if 'memory' in self.disabled:
+                strat['mem'] = dict(state='DISABLED', reason='DISABLED')
+            elif image.obs_side:
+                strat['mem'] = dict(state='BLOCKED', reason='OBSTACLE')
+            elif self.scan_start is not None:
+                strat['mem'] = dict(state='BLOCKED', reason='SCANNING')
+            elif conflict:
+                strat['mem'] = dict(state='BLOCKED', reason='CONFLICT')
+            elif bearing is None:
+                mem_why = 'UNCALIBRATED' if (not cal_ok and bool(self.camera)) else 'EXPIRED'
+                strat['mem'] = dict(state='BLOCKED', reason=mem_why)
+            elif self.window is not None and elapsed >= .7:
+                strat['mem'] = dict(state='BLOCKED', reason='TIME')
+            else:
+                strat['mem'] = dict(state='READY', reason='OK' if cal_ok or b is not None else 'GRAY_OK')
+
+            # 3) MAP
+            if 'map' in self.disabled:
+                strat['map'] = dict(state='DISABLED', reason='DISABLED')
+            elif not cal_ok:
+                strat['map'] = dict(state='BLOCKED', reason='UNCALIBRATED')
+            elif image.obs_side:
+                strat['map'] = dict(state='BLOCKED', reason='OBSTACLE')
+            elif self.scan_start is not None:
+                strat['map'] = dict(state='BLOCKED', reason='SCANNING')
+            elif offset is None:
+                strat['map'] = dict(state='BLOCKED', reason='UNLOCALIZED')
+            elif self.window is not None and not (.3 <= elapsed < .8):
+                strat['map'] = dict(state='BLOCKED', reason='DELAY' if elapsed < .3 else 'TIME')
+            else:
+                strat['map'] = dict(state='READY', reason='OK')
+
+            # 4) SWEEP
+            allow_local = 'sweep' not in self.disabled and (self.window is None or elapsed < 2.3) and n.scan < 220 and n.active != 16
+            age = (now - self.scan_start) if self.scan_start is not None else 0.0
+            if 'sweep' in self.disabled:
+                strat['sweep'] = dict(state='DISABLED', reason='DISABLED')
+            elif not cal_ok:
+                strat['sweep'] = dict(state='BLOCKED', reason='UNCALIBRATED')
+            elif image.obs_side:
+                strat['sweep'] = dict(state='BLOCKED', reason='OBSTACLE')
+            elif n.scan >= 220 or n.active == 16:
+                strat['sweep'] = dict(state='BLOCKED', reason='SCAN_LIMIT')
+            elif not room_ok:
+                strat['sweep'] = dict(state='BLOCKED', reason=room_why)
+            elif self.window is not None and elapsed <= .85:
+                strat['sweep'] = dict(state='BLOCKED', reason='DELAY')
+            elif (self.window is not None and elapsed >= 2.3) or (self.scan_start is not None and age >= 1.26):
+                strat['sweep'] = dict(state='BLOCKED', reason='TIME')
+            else:
+                strat['sweep'] = dict(state='READY', reason='OK')
+
+            # 5) SPIN
+            if 'spin' in self.disabled:
+                strat['spin'] = dict(state='DISABLED', reason='DISABLED')
+            elif not cal_ok:
+                strat['spin'] = dict(state='BLOCKED', reason='UNCALIBRATED')
+            elif image.obs_side:
+                strat['spin'] = dict(state='BLOCKED', reason='OBSTACLE')
+            elif not room_ok:
+                strat['spin'] = dict(state='BLOCKED', reason=room_why)
+            elif self.window is not None and elapsed <= 1.45:
+                strat['spin'] = dict(state='BLOCKED', reason='DELAY')
+            elif self.window is not None and elapsed >= 10.4:
+                strat['spin'] = dict(state='BLOCKED', reason='TIME')
+            else:
+                strat['spin'] = dict(state='READY', reason='OK')
+
+            self.strategy = strat
             if not n.allowed or self.window is None or self.blocked_window:
                 self.proposal = 'LOCAL' if not self.blocked_window else 'DISCONNECTED'
+                self.block_reason = self.proposal
                 return blank
-            if not self.projected or (not self.geo.calibrated and self.mode!="observe"):
-                self.proposal = 'UNCALIBRATED'
-                return blank
-            elapsed = now-self.window
+
             proposal = blank
-            if strong and self.streak>=2 and (self.scan_start is None or
-                    match and self.streak>=3 and abs(image.line_offset)<50):
+            if live_ok:
                 self.proposal = 'LIVE'
-                proposal = image
+                strat['live'] = dict(state='ACTIVE', reason=strat['live']['reason'])
+                proposal = (VisionDecision(speed_hint=24, obs_side=image.obs_side,
+                                           line_offset=rescue_off, curve_ahead=True, line_valid=True)
+                            if rescue_live_ok else image)
             elif not image.obs_side and not strong and self.scan_start is None:
-                a,b = self._bearing(self.gray,now),self._bearing(self.camera,now)
-                if a is not None and b is not None and abs(a-b)>.5:
+                if conflict:
                     self.proposal = 'CONFLICT'
+                    self.block_reason = 'CONFLICT'
                     return blank
-                bearing = b if b is not None else a
-                if bearing is not None and elapsed<.7 and 'memory' not in self.disabled:
+                if bearing is not None and elapsed < .7 and 'memory' not in self.disabled:
                     self.proposal = 'MEM'
+                    strat['mem'] = dict(state='ACTIVE', reason=strat['mem']['reason'])
                     proposal = VisionDecision(speed_hint=19,source=MEMORY,
                         line_offset=round(clip(145*bearing,100)))
-                elif offset is not None and .3<=elapsed<.8 and 'map' not in self.disabled:
+                elif cal_ok and offset is not None and .3 <= elapsed < .8 and 'map' not in self.disabled:
                     self.proposal = 'MAP'
+                    strat['map'] = dict(state='ACTIVE', reason='OK')
                     proposal = VisionDecision(speed_hint=18,source=MAP,line_offset=offset)
-            allow_local = 'sweep' not in self.disabled and elapsed<2.3 and n.scan<229 and n.active!=16
-            allow_spin = 'spin' not in self.disabled and elapsed>1.45
-            if ((allow_local or allow_spin) and not proposal.line_valid and not proposal.source and not image.obs_side
-                    and elapsed>.85 and elapsed<10.4 and self._room(now)
-                    and (self.scan_start is not None or self.blank>=3)):
+            allow_spin = cal_ok and 'spin' not in self.disabled and elapsed > 1.45
+            if (cal_ok and (allow_local or allow_spin) and not proposal.line_valid and not proposal.source
+                    and not image.obs_side and elapsed > .85 and elapsed < 10.4 and room_ok
+                    and (self.scan_start is not None or self.blank >= 3)):
                 if self.scan_start is None:
                     self.scan_start = now
-                    self.scan_dir = -1 if offset is not None and offset<0 else 1
-                age = now-self.scan_start
+                    self.scan_dir = -1 if offset is not None and offset < 0 else 1
+                age = now - self.scan_start
                 # Local turn, then counter-turn. No searching on the return
                 # leg of the lap unless a forward observation agrees with the route.
-                if allow_local and age<1.26:
-                    direction = self.scan_dir if age<.45 else -self.scan_dir
+                if allow_local and age < 1.26:
+                    direction = self.scan_dir if age < .45 else -self.scan_dir
                     self.proposal = 'SWEEP'
+                    strat['sweep'] = dict(state='ACTIVE', reason='OK')
                     proposal = VisionDecision(speed_hint=19,source=SWEEP,line_offset=100*direction)
                 elif allow_spin:
                     self.proposal = 'SPIN'
+                    strat['spin'] = dict(state='ACTIVE', reason='OK')
                     proposal = VisionDecision(speed_hint=19,source=SPIN,line_offset=100*self.scan_dir)
-            return proposal if self.mode=='full' else blank
+            if not proposal.line_valid and not proposal.source:
+                if ambiguous:
+                    self.proposal = 'AMBIG'
+                self.block_reason = ('OBSERVE' if self.mode == 'observe' else
+                                     room_why if room_why is not None else
+                                     'TIME' if elapsed >= 10.4 else
+                                     self.proposal)
+            else:
+                self.block_reason = 'OBSERVE' if self.mode == 'observe' else 'OK'
+            return proposal if self.mode in ('live','full') else blank
 
     def snapshot(self, now=None, trace=False):
         with self.lock:
@@ -755,11 +1038,14 @@ class Navigator:
                 error=round(self.error),progress=self.progress,section=1+sum(
                     self.progress>=j for j in COURSE['gates']),
                 obstacles=[dict(o) for o in self.obstacles],seen=self.fov,
-                memory=[xy(pt) for buf in (self.gray,self.camera) for t,path,h,pt in buf
-                        if now-t<.62 and self.path-path<120 and abs(wrap(self.pose[2]-h))<.75],
+                memory=[xy(item[-1]) for buf in (self.gray,self.camera) for item in buf
+                        if now-item[0]<.62 and self.path-item[1]<120 and
+                        abs(wrap((self.raw[2] if len(item)==5 else self.pose[2])-item[2]))<.75],
                 target=self.target,delta=round(self.delta,1),matches=self.observed,
                 landmarks=self.landmarks,event=self.event,encounter=self.n_obstacle,
-                proposal=self.proposal,candidate=self.candidate,scan=self.scan_angles[-300:] if trace else [],
+                proposal=self.proposal,block_reason=getattr(self,'block_reason',''),
+                strategy={k:dict(v) for k,v in getattr(self,'strategy',{}).items()},
+                candidate=self.candidate,scan=self.scan_angles[-300:] if trace else [],
                 angle=round(degrees(n.scan/self.geo.track),1) if n else 0,
                 source=('HOLD' if n.allowed and not n.active else SOURCES[n.active]) if valid else 'STOP' if self.finished else 'WAIT',
                 allowed=bool(valid and n.allowed),mask=f'{n.mask:08b}'[::-1] if n else '',

@@ -48,7 +48,7 @@ def replay(folder,calibration=None):
             frame=cv2.imdecode(np.frombuffer(movie.read(r['size']),np.uint8),1)
             d,_=tracker.process(frame)
             nav.decide(d,tracker.ribbon,tracker.obstacle,tracker.dots,tracker.ambiguous,
-                       r.get('healthy',True),now=t)
+                       r.get('healthy',True),now=t,map_box=tracker.map_box)
             new=nav.snapshot(t)
             original+=r.get('valid',0)
             tracked+=int(d.line_valid)
@@ -61,6 +61,8 @@ def replay(folder,calibration=None):
                 frames.append((i,new['localized'],new['progress'],new['pose'][:2],
                     round(np.linalg.norm(LINE[-1]-new['pose'][:2]))))
     print('Packets, images, valid before / after:',len(samples),seen,original,tracked)
+    print('Obstacle estimates (section, side, station, votes):',
+          [(o['section'],o['side'],o['station'],o['votes']) for o in nav.obstacles])
     print('Relocks, hidden, visible outside mat:',nav.relocks,hidden,bad)
     print('Bar candidates near end (frame, visible, station, axle, distance to end mm):',frames)
 

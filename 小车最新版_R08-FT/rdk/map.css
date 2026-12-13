@@ -25,3 +25,4 @@ details{padding:14px 18px}summary{cursor:pointer}pre{background:#102f33;color:#c
 #modePanel button:enabled:hover{background:white;border-color:#a8c5c0}
 #modeHint{color:#315e5c}#modeHint.warn{color:#a5411a}
 @media(max-width:780px){#modePanel small{margin-left:0}#metrics div{padding:9px 10px}#metrics b{font-size:13px}}
+#sideList{padding:10px 18px;background:#fff7e7;color:#774308;font-size:13px;font-weight:600;line-height:1.8}

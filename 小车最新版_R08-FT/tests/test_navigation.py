@@ -237,11 +237,51 @@ class Navigation(unittest.TestCase):
         self.begin()
         for i in range(3):
             self.nav.receive(report(1400+i*120,1957,1972,0,1,dist=180),1.4+.12*i)
-            self.nav.decide(self.blank,[],(150,95,20,40),now=1.4+.12*i)
+            self.nav.decide(self.blank,[],(150,95,20,40),now=1.4+.12*i,map_box=(150,95,20,40))
         self.assertEqual(len(self.nav.obstacles),1)
         self.assertTrue(self.nav.obstacles[0]['confirmed'])
         self.nav.receive('SONAR AVOIDANCE')
         self.assertFalse(self.nav.obstacles)
+
+    def test_yaw_and_repeat_check(self):
+        self.begin()
+        nav=self.nav
+        # Object changes sides IN THE IMAGE, but remains 55 mm left of stripe.
+        for i,(cx,phase) in enumerate([(200,0),(100,0),(150,1),(185,0),(90,1),(190,2)]):
+            t=1.4+i*.12
+            nav.receive(report(1400+120*i,1957,1972,24,phase,dist=180),t)
+            ribbon=[(cx+55,y) for y in range(205,95,-10)]
+            nav.decide(self.line,ribbon,now=t,map_box=(cx-15,45,30,90))
+            if i<2:
+                self.assertFalse(nav.obstacles)
+            else:
+                mark,=nav.obstacles
+                self.assertEqual(mark['side'],'L')
+                self.assertAlmostEqual(mark['offset'],-55)
+        self.assertFalse(nav.clearance_points)
+        mark=nav.obstacles[0].copy()
+        for i in range(3):
+            t=2.12+i*.12
+            nav.receive(report(2120+120*i,1957,1972,24,3,dist=180),t)
+            nav.decide(self.line,self.pts,now=t,map_box=(235,45,30,90))
+        self.assertEqual(nav.obstacles,[mark])
+        for i in range(3):
+            t=2.48+i*.12
+            nav.receive(report(2480+120*i,1957,1972,24,1,dist=180),t)
+            nav.decide(self.line,[(110,y) for y in range(205,95,-10)],now=t,map_box=(150,45,30,90))
+        self.assertEqual([o['side'] for o in nav.obstacles],['L','R'])
+
+    def test_conflict_and_unmatched_range(self):
+        self.begin()
+        for i,x in enumerate((240,80,240,80)):
+            t=1.4+i*.12
+            self.nav.receive(report(1400+120*i,1957,1972,24,1,dist=900 if i<2 else 180),t)
+            self.nav.decide(self.line,[(x,y) for y in range(205,95,-10)],now=t,map_box=(145,45,30,90))
+            if i<3:
+                self.assertFalse(self.nav.obstacles)
+        mark,=self.nav.obstacles
+        self.assertEqual(mark['side'],'?')
+        self.assertEqual(mark['offset'],0)
 
     def test_relock_and_bounds(self):
         self.begin()
@@ -333,6 +373,105 @@ class Navigation(unittest.TestCase):
         for route in ['runs/../live.log','runs/'+key+'/99','map.js/..']:
             with self.assertRaises(HTTPError):
                 fetch(route)
+
+    def test_visual_mode_policy_and_calligraphy_preservation(self):
+        # 1) Live mode with verified calibration runs full MEM -> MAP -> SWEEP -> SPIN chain.
+        nav = Navigator('live', self.cal)
+        nav.receive(report(0, mask=255), 0.)
+        for k in range(1, 35):
+            nav.receive(report(k*40, round(k*10*869/151), round(k*10*876/151), 24), k*.04)
+            nav.decide(self.line, self.pts, now=k*.04)
+        # Calligraphy text (ambiguous=True, hard_ambiguous=False) rejects LIVE but preserves memory & allows MAP/SWEEP/SPIN.
+        sources = set()
+        for k in range(60):
+            now = 1.4 + k * .04
+            nav.receive(report(1400+k*40, 1957, 1972, 0, 11, 1, dist=900), now)
+            cmd = nav.decide(self.blank, [], ambiguous=True, hard_ambiguous=False, now=now)
+            if cmd.source:
+                sources.add(cmd.source)
+        for s in (MEMORY, MAP, SWEEP, SPIN):
+            self.assertIn(s, sources)
+        # Real finish line or center obstacle (hard_ambiguous=True) stops & clears memory.
+        now = 4.0
+        nav.receive(report(4000, 1957, 1972, 0, 11, 1, dist=900), now)
+        cmd = nav.decide(self.blank, [], ambiguous=True, hard_ambiguous=True, now=now)
+        self.assertFalse(cmd.source or cmd.line_valid)
+        self.assertEqual(nav.snapshot(now)['block_reason'], 'AMBIG')
+
+    def test_unverified_calibration_gating_in_visual_mode(self):
+        # Unverified mat calibration keeps visualization projected, allows gray MEM & LIVE, blocks MAP/SWEEP/SPIN.
+        raw_cfg = json.loads(self.cal.read_text())
+        raw_cfg['verified_on_mat'] = False
+        unverified = self.root / 'unverified.json'
+        unverified.write_text(json.dumps(raw_cfg))
+        nav = Navigator('observe', unverified)
+        nav.web_modes = True
+        self.assertTrue(nav.projected)
+        self.assertFalse(nav.geo.calibrated)
+        nav.receive('WAIT ALL_BLACK G=00000000 ST=LOST')
+        token = nav.switch_status()['token']
+        self.assertTrue(nav.switch_mode('live', token, recording=False))
+        self.assertTrue(nav.projected)
+        nav.receive(report(0, mask=255), 0.)
+        for k in range(1, 20):
+            nav.receive(report(k*40, round(k*10*869/151), round(k*10*876/151), 24), k*.04)
+            nav.decide(self.line, self.pts, now=k*.04)
+        now = .84
+        nav.receive(report(840, round(19*10*869/151), round(19*10*876/151), 0, 11, 1, dist=900), now)
+        cmd = nav.decide(self.blank, [], now=now)
+        self.assertEqual(cmd.source, MEMORY)
+        snap = nav.snapshot(now)
+        self.assertEqual(snap['strategy']['map']['reason'], 'UNCALIBRATED')
+        self.assertEqual(snap['strategy']['sweep']['reason'], 'UNCALIBRATED')
+        self.assertEqual(snap['strategy']['spin']['reason'], 'UNCALIBRATED')
+
+    def test_rescue_ribbon_guides_far_track_under_calligraphy(self):
+        nav = Navigator('live', self.cal)
+        nav.receive(report(0, mask=255), 0.)
+        for k in range(1, 35):
+            nav.receive(report(k*40, round(k*10*869/151), round(k*10*876/151), 24), k*.04)
+            nav.decide(self.line, self.pts, now=k*.04)
+        far_ribbon = [(305 - 12 * i, 107 - 3 * i) for i in range(14)]
+        # Never fires before STM32 authorizes RESCUE (allowed=0).
+        nav.receive(report(1400, 1957, 1972, 0, 11, 0, dist=900), 1.40)
+        self.assertFalse(nav.decide(self.blank, far_ribbon, ambiguous=True, hard_ambiguous=False, now=1.40).line_valid)
+        nav.error = 281.
+        nav.pose[1] = 459.
+        # 3 consecutive consistent frames under allowed=1 promote RESCUE_RIBBON LIVE steering.
+        cmds = []
+        for k in range(3):
+            now = 1.44 + k * .04
+            nav.receive(report(1440+k*40, 1957, 1972, 0, 11, 1, dist=472), now)
+            cmds.append(nav.decide(self.blank, far_ribbon, ambiguous=True, hard_ambiguous=False, now=now))
+        self.assertFalse(cmds[0].line_valid or cmds[1].line_valid)
+        self.assertTrue(cmds[2].line_valid)
+        self.assertGreater(cmds[2].line_offset, 40)
+        snap = nav.snapshot(1.52)
+        self.assertEqual(snap['proposal'], 'LIVE')
+        self.assertEqual(snap['strategy']['live']['reason'], 'RESCUE_RIBBON')
+        # Hard conflict still blocks immediately.
+        nav.receive(report(1560, 1957, 1972, 0, 11, 1, dist=472), 1.56)
+        self.assertFalse(nav.decide(self.blank, far_ribbon, ambiguous=True, hard_ambiguous=True, now=1.56).line_valid)
+
+    def test_sweep_and_spin_unlock_when_error_exceeds_260(self):
+        self.begin()
+        self.nav.error = 281.
+        sources = {self.rescue(k).source for k in range(59)}
+        for s in (MAP, SWEEP, SPIN):
+            self.assertIn(s, sources)
+        # Also verify y=459 mm near mat border passes _room_reason at error=281 mm.
+        self.nav.pose[1] = 459.
+        from navigation import arrow
+        self.nav.clear.append((self.nav.received - .5, np.r_[self.nav.pose[:2] - 200. * arrow(self.nav.pose[2]), self.nav.pose[2]]))
+        self.assertIsNone(self.nav._room_reason(self.nav.received + .1))
+        # Excessive drift above 420 mm still locks out with accurate UNLOCALIZED reason.
+        self.nav.error = 450.
+        cmd = self.rescue(60)
+        self.assertFalse(cmd.source or cmd.line_valid)
+        snap = self.nav.snapshot(1.4 + 60 * .04)
+        self.assertEqual(snap['block_reason'], 'UNLOCALIZED')
+        self.assertEqual(snap['strategy']['sweep']['reason'], 'UNLOCALIZED')
+        self.assertEqual(snap['strategy']['spin']['reason'], 'UNLOCALIZED')
 
 
 if __name__=='__main__':

@@ -22,6 +22,15 @@ class TestRibbon(unittest.TestCase):
     def setUp(self):
         self.tracker = VisionTracker()
 
+    def test_display_uses_full_base_without_changing_steering(self):
+        frame=scene()
+        cv2.rectangle(frame,(30,0),(350,439),(20,130,200),-1)
+        d,_=self.tracker.process(frame)
+        self.assertEqual(d.obs_side,0)
+        self.assertIsNone(self.tracker.obstacle)
+        x,y,w,h=self.tracker.map_box
+        self.assertEqual(y+h,220)
+
     def detect(self, *paths):
         decision, preview = self.tracker.process(scene(*paths))
         self.assertEqual(preview.shape, (480, 640, 3))

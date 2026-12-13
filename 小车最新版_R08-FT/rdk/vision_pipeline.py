@@ -60,6 +60,21 @@ def detect_obstacle_box(
     return best_box
 
 
+def map_obstacle_box(hsv):
+    """Full-height contact region for the display only. Leave steering ROI untouched."""
+    mask = cv2.inRange(hsv,(0,55,25),(32,255,255)) | cv2.inRange(hsv,(170,95,55),(179,255,255))
+    mask = cv2.morphologyEx(mask,cv2.MORPH_OPEN,np.ones((3,3),np.uint8))
+    contours,_ = cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+    candidates = []
+    for contour in contours:
+        x,y,w,h = cv2.boundingRect(contour)
+        area = cv2.contourArea(contour)
+        # Reject sparse print, horizon fragments and tiny coloured landmarks.
+        if min(w,h)>=20 and h>=34 and y+h>=50 and area>=max(550,.32*w*h):
+            candidates.append((area,(x,y,w,h)))
+    return max(candidates)[1] if candidates else None
+
+
 def build_warm_brown_mask(small_bgr: np.ndarray, hsv: np.ndarray) -> np.ndarray:
     """在 320x240 下识别深棕色骆驼标识与暖色暗块，向外膨胀 6px（原图 12px）屏蔽阴影边。"""
     h_ch, s_ch, v_ch = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
@@ -382,15 +397,15 @@ def _ribbon_anchors(pts: List[Tuple[int, int]]) -> Optional[Tuple[int, int]]:
     return near_x, far_x
 
 
-def track_ribbon_line(
+def _track_ribbon_line_with_status(
     line_mask: np.ndarray,
     gray: np.ndarray,
     y_top: int,
     y_bottom: int,
     prev_anchor_x: Optional[int] = None,
     finish_seg: Optional[Tuple[int, int, int, int]] = None,
-) -> List[Tuple[int, int]]:
-    """连通域法向线宽 + 双侧各自白布校验 + 跨反光断点续接（320x240）。"""
+) -> Tuple[List[Tuple[int, int]], bool]:
+    """连通域法向线宽 + 双侧各自白布校验 + 跨反光断点续接（320x240），附带多分支冲突标志。"""
     roi_mask = line_mask[y_top:y_bottom, :].copy()
     roi_gray = gray[y_top:y_bottom, :]
     rh, rw = roi_mask.shape
@@ -401,7 +416,7 @@ def track_ribbon_line(
 
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(roi_mask, connectivity=8)
     if num_labels <= 1:
-        return []
+        return [], False
 
     dist_map = cv2.distanceTransform(roi_mask, cv2.DIST_L2, 3)
 
@@ -454,7 +469,7 @@ def track_ribbon_line(
             valid_comps.append((score, pts_abs))
 
     if not valid_comps:
-        return []
+        return [], False
 
     # 从最近的片段出发。切忌让远处一条较长的笔画抢占近处断线。
     valid_comps.sort(key=lambda item: (item[1][0][1], item[0]), reverse=True)
@@ -467,9 +482,24 @@ def track_ribbon_line(
         if c_bot_y <= top_y + 8 and math.hypot(c_bot_x - top_x, c_bot_y - top_y) <= 26.0:
             main_pts.extend(cand_pts)
         elif c_bot_y >= NEAR_ROW_MIN:
-            return []
+            return [], True
 
-    return main_pts
+    return main_pts, False
+
+
+def track_ribbon_line(
+    line_mask: np.ndarray,
+    gray: np.ndarray,
+    y_top: int,
+    y_bottom: int,
+    prev_anchor_x: Optional[int] = None,
+    finish_seg: Optional[Tuple[int, int, int, int]] = None,
+) -> List[Tuple[int, int]]:
+    """连通域法向线宽 + 双侧各自白布校验 + 跨反光断点续接（320x240）。"""
+    pts, _ = _track_ribbon_line_with_status(
+        line_mask, gray, y_top, y_bottom, prev_anchor_x=prev_anchor_x, finish_seg=finish_seg
+    )
+    return pts
 
 
 class VisionTracker:
@@ -482,6 +512,7 @@ class VisionTracker:
         self.near_offset = OFFSET_INVALID
         self.far_offset = OFFSET_INVALID
         self.ambiguous = False
+        self.hard_ambiguous = False
 
     def process(self, frame: np.ndarray) -> Tuple[VisionDecision, np.ndarray]:
         orig_h, orig_w = frame.shape[:2]
@@ -519,7 +550,7 @@ class VisionTracker:
             self.fin_hold -= 1
         finish_line = self.fin_hold > 0
 
-        pts_small = track_ribbon_line(
+        pts_small, branch_conflict = _track_ribbon_line_with_status(
             line_mask,
             gray,
             y_top=y_track_top,
@@ -537,13 +568,15 @@ class VisionTracker:
         self.finish_seg = finish_seg
         self.ribbon = pts_small
         self.obstacle = obs_box_small
+        self.map_box = map_obstacle_box(hsv)
         self.ahead = "unknown"
         anchors = _ribbon_anchors(pts_small)
         line_valid = anchors is not None
-        # 区分空白/短暂遮挡与无法判别的黑色图案。后者禁止沿旧记忆续驶。
+        # 区分空白/短暂遮挡与无法判别的黑色图案。文字/远端横线仅拒作实时线，不清空既有记忆或阻断救援。
         self.ambiguous = not line_valid and (
             finish_seg is not None or cv2.countNonZero(line_mask[y_track_top:y_track_bot]) >= 180
         )
+        self.hard_ambiguous = bool(finish_line or branch_conflict)
         ref_x = small_w // 2
         curve_ahead = False
         if anchors is not None:
@@ -796,13 +829,16 @@ def main() -> None:
             signature = sig
             healthy = same<4 and time.time()-t0<.20 and frame[::8,::8].std()>4
             cmd = nav.decide(decision,tracker.ribbon,tracker.obstacle,tracker.dots,
-                             tracker.ambiguous,healthy)
+                             tracker.ambiguous,healthy,map_box=tracker.map_box,
+                             hard_ambiguous=tracker.hard_ambiguous)
             frame_bytes,transmitting = nav.transmit(sender,cmd,tracker_epoch)
             if tracker_epoch != nav.epoch:
                 continue
-            snap.update(raw_frame=True, ribbon=tracker.ribbon, box=tracker.obstacle,
+            snap.update(raw_frame=True, ribbon=tracker.ribbon, box=tracker.obstacle, map_box=tracker.map_box,
                         bar=tracker.finish_seg, fin=bool(decision.finish_line),
                         ambiguous=bool(tracker.ambiguous), proposal=nav.proposal,
+                        block_reason=nav.block_reason,
+                        strategy={k:dict(v) for k,v in nav.strategy.items()},
                         candidate=nav.candidate, processing_ms=round(1000*(time.monotonic()-stamp),1))
             snap.update(tx=transmitting,seq=frame_bytes[6],offset=decision.line_offset,valid=int(decision.line_valid),
                         ahead=tracker.ahead,obs=decision.obs_side,healthy=bool(healthy))

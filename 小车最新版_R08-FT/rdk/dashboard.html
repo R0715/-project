@@ -17,7 +17,7 @@
 <button id="visionMode" aria-pressed="false" disabled>视觉模式</button>
 </div>
 <span id="modeHint" role="status">读取车辆状态中</span>
-<small>观察只记录，视觉仅在底层丢线求援时辅助回线</small>
+<small>观察只记录；视觉在底层求援授权后按 实时线 → 记忆 → 地图 → 局部扫线 → 360° 依次尝试并受安全门控限制</small>
 </section>
 <section id="playback" hidden>
 <div class="toolbar"><select id="runs" aria-label="选择趟次"></select><select id="events" aria-label="跳至事件"></select><button id="prev">上一帧</button><button id="play">播放</button><button id="next">下一帧</button>
@@ -28,6 +28,7 @@
 <div class="title"><h2>赛道定位</h2><span id="stage"></span><span class="push" id="quality"></span>
 <button id="zoom">局部 · 车头向上</button><button id="collapse">收起</button></div>
 <div id="plot"><canvas id="map" aria-label="西安到罗马赛道图"></canvas><div id="layers"></div></div>
+<div id="sideList" hidden></div>
 <div class="stats" id="stats"></div>
 </section>
 <div class="split">

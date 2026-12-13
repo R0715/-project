@@ -105,6 +105,7 @@ typedef struct {
     uint16_t rejoin_travel_mm;
     uint16_t scan_left_front_mm;
     uint16_t scan_right_front_mm;
+    uint16_t scan_center_front_mm;
     uint16_t scan_left_side_mm;
     uint16_t scan_right_side_mm;
     int8_t side; /* -1 = left, +1 = right. */

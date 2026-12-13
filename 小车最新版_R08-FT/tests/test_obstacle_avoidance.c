@@ -1211,8 +1211,113 @@ static void test_verify_waits_for_65ms_reverse_inertia_settle(void)
     }
 }
 
+static void test_scan_retains_sweep_echo_across_specular_dwell(void)
+{
+    ObstacleAvoidance a;
+    obstacle_avoidance_reset(&a);
+    uint32_t now = 10u;
+    int32_t l = 0;
+    int32_t r = 0;
+    scan(&a, now, 900u, 900u, 900u);
+    assert(obstacle_avoidance_step(&a, now, l, r, &centered).action == AVOID_USE_TRACK);
+
+    now += 20u;
+    scan(&a, now, 900u, 220u, 900u);
+    assert(step(&a, now) == AVOID_LIMIT_TRACK && a.phase == AVOID_FOLLOW);
+    now += 20u;
+    scan(&a, now, 900u, 220u, 900u);
+    assert(step(&a, now) == AVOID_BRAKE && a.phase == AVOID_CHECK);
+
+    for (int i = 0; i < 4 && a.phase == AVOID_CHECK; ++i) {
+        now += 40u;
+        scan(&a, now, 900u, 220u, 900u);
+        (void)obstacle_avoidance_step(&a, now, l, r, &centered);
+    }
+    assert(a.phase == AVOID_SCAN);
+
+    for (int i = 0; i < 120 && a.scan_stage == 0u; ++i) {
+        now += 10u;
+        l -= 4;
+        r += 4;
+        scan(&a, now, 900u, 900u, 900u);
+        (void)obstacle_avoidance_step(&a, now, l, r, &centered);
+    }
+    assert(a.scan_stage == 1u);
+
+    /* Mid-dwell catches F=228, R=194 before specular drop to 65535 prior to dwell end. */
+    now += 20u;
+    scan(&a, now, 900u, 228u, 194u);
+    (void)obstacle_avoidance_step(&a, now, l, r, &centered);
+    for (int i = 0; i < 30 && a.scan_stage == 1u; ++i) {
+        now += 10u;
+        scan(&a, now, 900u, 65535u, 900u);
+        (void)obstacle_avoidance_step(&a, now, l, r, &centered);
+    }
+    assert(a.scan_stage == 2u);
+
+    for (int i = 0; i < 160 && a.scan_stage == 2u; ++i) {
+        now += 10u;
+        l += 4;
+        r -= 4;
+        const int32_t yaw = l - r;
+        const uint16_t f = (yaw >= -30 && yaw <= 30) ? 234u : 65535u;
+        scan(&a, now, 900u, f, 900u);
+        (void)obstacle_avoidance_step(&a, now, l, r, &centered);
+    }
+    assert(a.scan_stage == 3u);
+
+    now += 20u;
+    scan(&a, now, 900u, 229u, 900u);
+    (void)obstacle_avoidance_step(&a, now, l, r, &centered);
+    for (int i = 0; i < 30 && a.scan_stage == 3u; ++i) {
+        now += 10u;
+        scan(&a, now, 900u, 65535u, 900u);
+        (void)obstacle_avoidance_step(&a, now, l, r, &centered);
+    }
+    assert(a.scan_stage == 4u);
+
+    for (int i = 0; i < 160 && a.phase == AVOID_SCAN; ++i) {
+        now += 10u;
+        if (a.scan_stage == 4u || a.scan_stage == 6u) {
+            if (l > r) {
+                l -= 3;
+                r += 3;
+            } else if (l < r) {
+                l += 3;
+                r -= 3;
+            }
+        }
+        scan(&a, now, 900u, 65535u, 900u);
+        (void)obstacle_avoidance_step(&a, now, l, r, &centered);
+    }
+    assert(a.phase == AVOID_TURN_OUT && a.pass_mm <= 228u);
+}
+
+static void test_approach_specular_clear_enters_scan_not_follow(void)
+{
+    ObstacleAvoidance a;
+    obstacle_avoidance_reset(&a);
+    scan(&a, 10u, 900u, 290u, 900u);
+    assert(obstacle_avoidance_step(&a, 10u, 0, 0, &centered).action == AVOID_LIMIT_TRACK);
+    assert(a.phase == AVOID_FOLLOW);
+
+    /* Advance past APPROACH recheck travel while front echo drops to 65535 (specular). */
+    scan(&a, 50u, 900u, 65535u, 900u);
+    assert(obstacle_avoidance_step(&a, 50u, 120, 120, &centered).action == AVOID_BRAKE);
+    assert(a.phase == AVOID_CHECK);
+
+    for (int i = 0; i < 6 && a.phase == AVOID_CHECK; ++i) {
+        const uint32_t t = 100u + (uint32_t)i * 40u;
+        scan(&a, t, 900u, 65535u, 900u);
+        (void)obstacle_avoidance_step(&a, t, 120, 120, &centered);
+    }
+    assert(a.phase == AVOID_SCAN && a.pass_mm == 290u);
+}
+
 int main(void)
 {
+    test_scan_retains_sweep_echo_across_specular_dwell();
+    test_approach_specular_clear_enters_scan_not_follow();
     test_verify_waits_for_65ms_reverse_inertia_settle();
     test_scan_cancels_false_alarm_when_all_directions_clear();
     test_scan_uses_cross_sonar_not_rear_clutter();
