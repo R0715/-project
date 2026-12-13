@@ -3,18 +3,11 @@
 
 #include "motor_stm32.h"
 
-#if MOTOR_PINOUT != MOTOR_PINOUT_WHEELTEC && MOTOR_PINOUT != MOTOR_PINOUT_R08_FT
-#error "This firmware requires the PA6 or R08-FT motor pinout"
-#endif
-
-#if MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
 #define PINOUT_TAG "R08-FT"
-#else
-#define PINOUT_TAG "PA6"
-#endif
-
-#if !defined(CH1_IS_LEFT) || (CH1_IS_LEFT != 0 && CH1_IS_LEFT != 1)
-#error "Set CH1_IS_LEFT to match the installed sensor"
+#ifndef CH1_IS_LEFT
+#define CH1_IS_LEFT 1
+#elif CH1_IS_LEFT != 1
+#error "R08-FT requires CH1 on the left"
 #endif
 
 #ifndef LINE_SAMPLE_MS

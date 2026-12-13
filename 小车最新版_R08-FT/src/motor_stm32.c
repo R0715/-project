@@ -6,20 +6,11 @@
 #if MOTOR_PWM_LIMIT < 1 || MOTOR_PWM_LIMIT > 1000
 #error "MOTOR_PWM_LIMIT must be in the range 1 to 1000"
 #endif
-#if MOTOR_PINOUT == MOTOR_PINOUT_WHEELTEC && MOTOR_PWM_LIMIT > 400
-#error "Wheeltec bare-board PWM is limited to 400 per mille"
-#endif
 #if MOTOR_SLOW_DECAY != 0 && MOTOR_SLOW_DECAY != 1
 #error "MOTOR_SLOW_DECAY must be 0 or 1"
 #endif
 #if MOTOR_BRAKE_ON_STOP != 0 && MOTOR_BRAKE_ON_STOP != 1
 #error "MOTOR_BRAKE_ON_STOP must be 0 or 1"
-#endif
-#ifndef WHEELTEC_AIN1_PA8
-#define WHEELTEC_AIN1_PA8 0
-#endif
-#if WHEELTEC_AIN1_PA8 && MOTOR_PINOUT != MOTOR_PINOUT_WHEELTEC
-#error "WHEELTEC_AIN1_PA8 requires the WheelTec bench map"
 #endif
 
 enum { GPIO_FLOATING = 0x4, GPIO_OUTPUT = 0x2, GPIO_PWM = 0xA };
@@ -34,30 +25,11 @@ typedef struct {
 typedef struct { PwmPin in1, in2; } Bridge;
 typedef struct { TIM_TypeDef *timer; GPIO_TypeDef *port; uint8_t pha, phb; } Encoder;
 
-#if MOTOR_PINOUT == MOTOR_PINOUT_R08
-static const Bridge bridge_a = {{GPIOA, &TIM1->CCR1, TIM1, 8}, {GPIOA, &TIM2->CCR1, TIM2, 0}};
-static const Bridge bridge_b = {{GPIOA, &TIM2->CCR2, TIM2, 1}, {GPIOA, &TIM1->CCR4, TIM1, 11}};
-static const Encoder enc_a = {TIM3, GPIOA, 6, 7};
-static const Encoder enc_b = {TIM4, GPIOB, 6, 7};
-#elif MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
 /* R08 J5 方案 B (整排调头): J5-1(PA8)=BIN2, J5-2(PA0)=BIN1, J5-3(PA1)=AIN2, J5-4(PA11)=AIN1 */
 static const Bridge bridge_a = {{GPIOA, &TIM1->CCR4, TIM1, 11}, {GPIOA, &TIM2->CCR2, TIM2, 1}};
 static const Bridge bridge_b = {{GPIOA, &TIM2->CCR1, TIM2, 0}, {GPIOA, &TIM1->CCR1, TIM1, 8}};
 static const Encoder enc_a = {TIM3, GPIOA, 6, 7};
 static const Encoder enc_b = {TIM4, GPIOB, 6, 7};
-#elif MOTOR_PINOUT == MOTOR_PINOUT_WHEELTEC
-#if WHEELTEC_AIN1_PA8
-static const Bridge bridge_a = {{GPIOA, &TIM1->CCR1, TIM1, 8}, {GPIOA, &TIM3->CCR2, TIM3, 7}};
-#else
-static const Bridge bridge_a = {{GPIOA, &TIM3->CCR1, TIM3, 6}, {GPIOA, &TIM3->CCR2, TIM3, 7}};
-#endif
-static const Bridge bridge_b = {{GPIOB, &TIM3->CCR3, TIM3, 0}, {GPIOB, &TIM3->CCR4, TIM3, 1}};
-static const Encoder enc_a = {TIM2, GPIOA, 0, 1};
-/* TIM4 captures PB6/PB7 in CH1/CH2 order. The harness marks PB7 as E2A. */
-static const Encoder enc_b = {TIM4, GPIOB, 7, 6};
-#else
-#error "Unknown motor pinout"
-#endif
 
 static MotorWiring wiring;
 static bool wiring_configured;
@@ -130,12 +102,7 @@ void Motor_Init(void)
     initialized = false;
     armed = false;
     if (!wiring_configured) {
-        wiring = (MotorWiring){
-            MOTOR_PINOUT == MOTOR_PINOUT_WHEELTEC,
-            MOTOR_PINOUT == MOTOR_PINOUT_WHEELTEC,
-            1, 1, 1, 1
-        };
-        wiring_configured = true;
+        return; /* Motor_Configure must provide the wheel mapping first. */
     }
     RCC->APB2ENR |= RCC_APB2ENR_AFIOEN | RCC_APB2ENR_IOPAEN | RCC_APB2ENR_IOPBEN;
     (void)RCC->APB2ENR;
@@ -151,11 +118,9 @@ void Motor_Init(void)
     RCC->APB1ENR |= RCC_APB1ENR_TIM2EN | RCC_APB1ENR_TIM3EN | RCC_APB1ENR_TIM4EN;
     (void)RCC->APB1ENR;
     const uint32_t old_mapr = AFIO->MAPR;
-    const uint32_t remap = 0u;
     AFIO->MAPR = (old_mapr & ~(AFIO_MAPR_TIM1_REMAP | AFIO_MAPR_TIM2_REMAP |
                               AFIO_MAPR_TIM3_REMAP | AFIO_MAPR_TIM4_REMAP |
-                              AFIO_MAPR_SWJ_CFG_Msk)) | remap | AFIO_MAPR_SWJ_CFG_JTAGDISABLE;
-#if MOTOR_PINOUT == MOTOR_PINOUT_R08 || MOTOR_PINOUT == MOTOR_PINOUT_R08_FT || WHEELTEC_AIN1_PA8
+                              AFIO_MAPR_SWJ_CFG_Msk)) | AFIO_MAPR_SWJ_CFG_JTAGDISABLE;
     const uint32_t apb2_period = Pwm_Period(11);
     if (apb2_period < 2u || apb2_period > UINT16_MAX) {
         return;
@@ -164,18 +129,9 @@ void Motor_Init(void)
     (void)RCC->APB2ENR;
     TIM1->BDTR = 0;
     TIM1->RCR = 0;
-    const uint32_t tim1_channels = WHEELTEC_AIN1_PA8 ? TIM_CCER_CC1E :
-                                                     TIM_CCER_CC1E | TIM_CCER_CC4E;
-    Pwm_Setup(TIM1, apb2_period, tim1_channels);
+    Pwm_Setup(TIM1, apb2_period, TIM_CCER_CC1E | TIM_CCER_CC4E);
     TIM1->BDTR = TIM_BDTR_MOE;
-#endif
-#if MOTOR_PINOUT == MOTOR_PINOUT_R08 || MOTOR_PINOUT == MOTOR_PINOUT_R08_FT
     Pwm_Setup(TIM2, apb1_period, TIM_CCER_CC1E | TIM_CCER_CC2E);
-#else
-    const uint32_t tim3_channels = TIM_CCER_CC2E | TIM_CCER_CC3E | TIM_CCER_CC4E |
-                                   (WHEELTEC_AIN1_PA8 ? 0u : TIM_CCER_CC1E);
-    Pwm_Setup(TIM3, apb1_period, tim3_channels);
-#endif
     encoder_setup(&enc_a);
     encoder_setup(&enc_b);
     prev_a = (uint16_t)enc_a.timer->CNT;

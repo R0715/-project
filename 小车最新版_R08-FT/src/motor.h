@@ -3,16 +3,12 @@
 
 #include <stdint.h>
 
-/*
- * MOTOR_PINOUT_R08 (1): 原 R08 载板（含 U1/U2 缓冲器）
- * MOTOR_PINOUT_WHEELTEC (2): 裸板轮趣兼容线序（PA6 方案）
- * MOTOR_PINOUT_R08_FT (3): 免焊 U1/U2 全 5V 耐压直连方案（J5 方向 B + TIM3 部分重映射 PB4/PB5 + TIM4 PB6/PB7 + 三路 FT 超声 + 灰度 CH5 PA7）
- */
-#define MOTOR_PINOUT_R08 1
-#define MOTOR_PINOUT_WHEELTEC 2
+/* Only the installed R08-FT wiring is supported. */
 #define MOTOR_PINOUT_R08_FT 3
 #ifndef MOTOR_PINOUT
-#define MOTOR_PINOUT MOTOR_PINOUT_R08
+#define MOTOR_PINOUT MOTOR_PINOUT_R08_FT
+#elif MOTOR_PINOUT != MOTOR_PINOUT_R08_FT
+#error "Unsupported pinout: use R08-FT"
 #endif
 
 /* 初始化电机 PWM 输出与双路正交编码器，初始保持停车。 */

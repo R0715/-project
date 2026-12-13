@@ -23,22 +23,6 @@ LineFollowConfig line_follow_default_config(bool black_level_is_high, bool ch1_i
     };
 }
 
-uint8_t line_follow_pack_r03(uint16_t gpioa_idr, uint16_t gpiob_idr)
-{
-    const uint32_t a = gpioa_idr;
-    const uint32_t b = gpiob_idr;
-    const uint32_t channels =
-        (((b >> 10) & 1u) << 0) | /* CH1: PB10 */
-        (((b >> 11) & 1u) << 1) | /* CH2: PB11 */
-        (((b >> 8)  & 1u) << 2) | /* CH3: PB8  */
-        (((b >> 9)  & 1u) << 3) | /* CH4: PB9  */
-        (((b >> 5)  & 1u) << 4) | /* CH5: PB5  */
-        (((a >> 5)  & 1u) << 5) | /* CH6: PA5  */
-        (((a >> 12) & 1u) << 6) | /* CH7: PA12 */
-        (((a >> 15) & 1u) << 7);  /* CH8: PA15 */
-    return (uint8_t)channels;
-}
-
 uint8_t line_follow_pack_r08_ft(uint16_t gpioa_idr, uint16_t gpiob_idr)
 {
     const uint32_t a = gpioa_idr;
@@ -71,6 +55,33 @@ static uint8_t bounded_percent(float percent, uint8_t maximum)
     return (uint8_t)(percent + 0.5f);
 }
 
+/* During established tracking only, associate a brief split reading with the
+ * closest recent stripe. Keep the original mask for finish detection and logging. */
+static uint8_t nearby_run(uint8_t mask, float last_mm)
+{
+    float best = SENSOR_PITCH_MM; /* Require less than one full pitch. */
+    uint8_t selected = 0u;
+    for (unsigned i = 0u; i < SENSOR_COUNT;) {
+        if (!(mask & (1u << i))) {
+            ++i;
+            continue;
+        }
+        const unsigned first = i;
+        while (i < SENSOR_COUNT && (mask & (1u << i))) ++i;
+        const unsigned width = i - first;
+        if (width > 3u) continue;
+        const float pos = (float)FIRST_SENSOR_MM + (float)(first + i - 1u) * (SENSOR_PITCH_MM / 2);
+        const float delta = pos > last_mm ? pos - last_mm : last_mm - pos;
+        if (delta < best) {
+            best = delta;
+            selected = (uint8_t)(((1u << width) - 1u) << first);
+        } else if (delta == best) {
+            selected = 0u; /* Equidistant runs give no reliable direction. */
+        }
+    }
+    return selected;
+}
+
 LineFollowResult line_follow_step(LineFollowState *state, const LineFollowConfig *config,
                                   uint8_t raw_mask, uint32_t now_ms)
 {
@@ -97,12 +108,20 @@ LineFollowResult line_follow_step(LineFollowState *state, const LineFollowConfig
         return result;
     }
 
+    uint8_t tracked = result.black_mask;
+    const bool split = line_mask_split(tracked);
+    if (split && state->previous_sample_tracked && now_ms - state->last_seen_ms <= 10u &&
+        now_ms - state->last_single_ms <= 45u) {
+        const uint8_t nearby = nearby_run(tracked, config->ch1_is_left ?
+                                         state->last_error_mm : -state->last_error_mm);
+        if (nearby != 0u) tracked = nearby;
+    }
     int count = 0;
     int first_channel = -1;
     int last_channel = -1;
     int total_mm = 0;
     for (int channel = 0; channel < SENSOR_COUNT; ++channel) {
-        if ((result.black_mask & (1u << channel)) != 0u) {
+        if ((tracked & (1u << channel)) != 0u) {
             if (first_channel < 0) {
                 first_channel = channel;
             }
@@ -158,5 +177,6 @@ LineFollowResult line_follow_step(LineFollowState *state, const LineFollowConfig
     state->previous_sample_tracked = true;
     state->last_error_mm = error_mm;
     state->last_seen_ms = now_ms;
+    if (!split) state->last_single_ms = now_ms;
     return result;
 }
