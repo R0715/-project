@@ -28,6 +28,7 @@ static struct {
 enum {
     TRACK_BASE_PERCENT = 28,
     TRACK_MAX_PERCENT = 34,
+    TRACK_MAX_PWM = TRACK_MAX_PERCENT * 10,
     CURVE_MIN_BASE_PERCENT = 20,
     CORNER_OUTER_PERCENT = 28,
     REPEATED_LOSS_MS = 900,
@@ -80,7 +81,7 @@ enum {
 static const float corner_exit_mm = 18.0f;
 static const float corner_edge_mm = 40.0f;
 
-_Static_assert(MOTOR_PWM_LIMIT == TRACK_MAX_PERCENT * 10, "PWM limit mismatch");
+_Static_assert(MOTOR_PWM_LIMIT >= TRACK_MAX_PWM, "PWM limit below track max");
 _Static_assert(CORNER_OUTER_PERCENT <= TRACK_MAX_PERCENT, "Corner PWM exceeds limit");
 _Static_assert(PROBE_PWM_PERCENT <= TRACK_MAX_PERCENT, "Probe PWM exceeds limit");
 _Static_assert(POST_OBS4_BASE_PERCENT <= TRACK_MAX_PERCENT, "Post-obs4 base PWM exceeds limit");
@@ -901,11 +902,11 @@ static float slew_float(float current, float target, float max_up, float max_dow
 
 static void clamp_track_pair(int32_t *left, int32_t *right, uint16_t track_limit)
 {
-    const int32_t limit = track_limit < MOTOR_PWM_LIMIT ? (int32_t)track_limit : MOTOR_PWM_LIMIT;
+    const int32_t limit = track_limit < TRACK_MAX_PWM ? (int32_t)track_limit : TRACK_MAX_PWM;
     if (*left < 0) *left = 0;
-    else if (*left > MOTOR_PWM_LIMIT) *left = MOTOR_PWM_LIMIT;
+    else if (*left > TRACK_MAX_PWM) *left = TRACK_MAX_PWM;
     if (*right < 0) *right = 0;
-    else if (*right > MOTOR_PWM_LIMIT) *right = MOTOR_PWM_LIMIT;
+    else if (*right > TRACK_MAX_PWM) *right = TRACK_MAX_PWM;
     const int32_t peak = *left > *right ? *left : *right;
     if (peak > limit && peak > 0) {
         *left = *left * limit / peak;
@@ -1031,7 +1032,7 @@ void Control_Step(uint32_t now)
         return;
     }
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
-    uint16_t track_limit = MOTOR_PWM_LIMIT;
+    uint16_t track_limit = TRACK_MAX_PWM;
     bool post_obs4_boost = false;
     if (!avoidance_allows_track(now, raw, &track_limit, &post_obs4_boost)) {
         return;
@@ -1189,7 +1190,7 @@ void Control_Step(uint32_t now)
     smooth_track_pwm(now, track_limit, post_obs4_boost, &left_pm, &right_pm);
 #else
     check_encoders(now);
-    smooth_track_pwm(now, MOTOR_PWM_LIMIT, false, &left_pm, &right_pm);
+    smooth_track_pwm(now, TRACK_MAX_PWM, false, &left_pm, &right_pm);
 #endif
     set_drive_pwm_pm(left_pm, right_pm);
 }
