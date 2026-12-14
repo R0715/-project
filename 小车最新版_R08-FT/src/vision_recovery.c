@@ -33,7 +33,7 @@ void VisionRecovery_Step(VisionRecovery *s, const VisionSnapshot *frame,
         return;
     }
     if ((!pivot && d->flags != VISION_MAP_DRIVE) || d->obs_side ||
-        !d->speed_hint || d->speed_hint > 20u || d->line_offset < -100 || d->line_offset > 100 ||
+        !d->speed_hint || d->speed_hint > 24u || d->line_offset < -100 || d->line_offset > 100 ||
         (pivot && (d->line_offset < -83 || d->line_offset > 83 || !d->line_offset))) {
         invalidate(s, GUIDE_INVALID);
         return;

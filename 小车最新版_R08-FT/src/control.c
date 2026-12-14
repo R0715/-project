@@ -33,7 +33,7 @@ enum {
     REPEATED_LOSS_MS = 900,
     STEADY_TRACK_MS = 500,
     PROBE_PWM_PERCENT = 25,
-    REJOIN_RESCUE_PERCENT = 22,
+    REJOIN_RESCUE_PERCENT = 24,
     REACQUIRE_SAMPLES = 2,
     SAMPLE_MS = LINE_SAMPLE_MS,
     /* Keep 20 ms between the first and last confirming sample. */
@@ -674,16 +674,16 @@ static const char *gate_search(uint32_t now, int32_t left, int32_t right)
             avoidance.ranges[0].raw_mm < avoidance.ranges[2].raw_mm ? GUIDE_LEFT : GUIDE_RIGHT);
         return 0;
     }
-    if (search.moving && (now-search.began >= 2000 ||
-        avoidance.rescue_twice-search.chunk_start >= 240 ||
+    if (search.moving && (now-search.began >= 4000 ||
+        avoidance.rescue_twice-search.chunk_start >= 600 ||
         (vision.pivot ? dir : 0) != search.direction)) {
         pause_search(now, GUIDE_SETTLE);
         return 0;
     }
     const AvoidanceRange *front = &avoidance.ranges[PA6_SONAR_FRONT];
     if (vision.pivot && (front->raw_mm < 260 || front->mm < 260) &&
-        (vision.left > 15 || vision.left < -15)) {
-        vision.left = (int8_t)(15 * dir);
+        (vision.left > 19 || vision.left < -19)) {
+        vision.left = (int8_t)(19 * dir);
         vision.right = (int8_t)-vision.left;
     }
     if (!search.moving) {
@@ -693,7 +693,7 @@ static const char *gate_search(uint32_t now, int32_t left, int32_t right)
         if (avoidance.attempts < UINT8_MAX) ++avoidance.attempts;
         search.direction = vision.pivot ? dir : 0;
         const int target = vision.angle * dir * 513 / 100;
-        search.remaining = (uint16_t)(target > 154 ? 154 : target);
+        search.remaining = (uint16_t)(target > 310 ? 310 : target);
         search.last_l = left;
         search.last_r = right;
         search.drift = 0;
@@ -704,7 +704,7 @@ static const char *gate_search(uint32_t now, int32_t left, int32_t right)
     search.last_l = left;
     search.last_r = right;
     search.drift += dl+dr;
-    if (turn < -4 || turn > 32 || search.drift > 70 || search.drift < -70) return "ENCODER";
+    if (turn < -4 || turn > 32 || search.drift > 240 || search.drift < -240) return "ENCODER";
     if (turn+6 >= search.remaining) pause_search(now, GUIDE_SETTLE);
     else if (turn>0) search.remaining -= (uint16_t)turn;
     return 0;

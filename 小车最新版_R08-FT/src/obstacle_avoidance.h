@@ -136,7 +136,7 @@ typedef struct {
     bool steep_miss;
 } ObstacleAvoidance;
 
-enum { MAP_LIMIT_MS = 10000, MAP_LIMIT_MM = 700, MAP_TURN_MM = 600 };
+enum { MAP_LIMIT_MS = 30000, MAP_LIMIT_MM = 3000, MAP_TURN_MM = 2400 };
 bool rescue_permitted(const ObstacleAvoidance *a, int direction, bool pivot);
 
 /* Zero-initialize or reset once before enabling motion. */

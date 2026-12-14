@@ -125,8 +125,8 @@ enum {
     RECENT_STRIPE_MS = 250,
     REJOIN_GRACE_MS = 1200,
     REJOIN_GRACE_MM = 150,
-    RESCUE_LIMIT_MS = 2000,
-    RESCUE_LIMIT_MM = 200,
+    RESCUE_LIMIT_MS = 5000,
+    RESCUE_LIMIT_MM = 500,
 
     POST_BYPASS_MIN_MM = 250,                             /* Soft-handoff slow tracking for first 25 cm. */
     POST_BYPASS_REARM_MIN_MM = 120,                       /* Minimum travel before early old-side clear re-arms. */

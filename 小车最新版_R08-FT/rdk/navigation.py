@@ -64,7 +64,7 @@ class Nav:
         if (check != nums[-1] or not 0 <= n.phase <= RESCUE or n.active not in SOURCES
                 or not 0 <= n.mask <= 255 or not 0 <= n.recovery <= 2 or n.allowed not in (0,1)
                 or n.allowed and (n.mask or not n.window) or n.active and not n.allowed
-                or max(abs(n.pwm_l), abs(n.pwm_r)) > 420 or not 0 <= n.scan <= 1000
+                or max(abs(n.pwm_l), abs(n.pwm_r)) > 420 or not 0 <= n.scan <= 5000
                 or not 0 <= n.used <= 31 or not 0 <= n.hands <= 255
                 or any(not 0 <= v <= 65535 for v in n.ranges)):
             return None
@@ -312,7 +312,8 @@ class Navigator:
             side = fresh and cmd.source == SIDE and n.phase in (CHECK,SCAN) and not n.recovery
             guide = fresh and cmd.source in (MAP_DRIVE,MAP_TURN) and n.allowed and n.window
             if (fresh and n.window and n.allowed and not guide and
-                    self.proposal == 'HOLD' and 'map' not in self.disabled):
+                    self.proposal == 'HOLD' and self.block_reason in ('SETTLE','RANGE_WAIT') and
+                    'map' not in self.disabled):
                 cmd = VisionDecision(speed_hint=0,source=MAP_WAIT)
             elif not (side or guide):
                 cmd = VisionDecision(speed_hint=0)
@@ -413,11 +414,11 @@ class Navigator:
                 self.window = None
                 return
             if line.startswith('BUDGET '):
-                if re.fullmatch(r'BUDGET [0-9]{1,6} [0-9]{1,4} [0-9]{1,4} [0-9]{1,3} [01]',line):
+                if re.fullmatch(r'BUDGET [0-9]{1,6} [0-9]{1,5} [0-9]{1,5} [0-9]{1,3} [01]',line):
                     ms,mm,turn,attempts,extended = map(int,line.split()[1:])
-                    self.budget = dict(attempts=attempts,ms=max(0,(10000 if extended else 2000)-ms),
-                        mm=max(0,(700 if extended else 200)-mm),
-                        deg=round(degrees(max(0,600-turn)/self.geo.track),1),extended=bool(extended))
+                    self.budget = dict(attempts=attempts,ms=max(0,(30000 if extended else 5000)-ms),
+                        mm=max(0,(3000 if extended else 500)-mm),
+                        deg=round(degrees(max(0,2400-turn)/self.geo.track),1),extended=bool(extended))
                 return
             if line.startswith('TURN_RAW='):
                 fields = dict(t.split('=',1) for t in line.split() if '=' in t)
@@ -946,60 +947,41 @@ class Navigator:
         return pred
 
     def _pivot_clear(self, now):
-        x,y=self.pose[:2]
-        # Padded V18 rear reaches farther than the nose. A pivot is valid
-        # only over a recent swept corridor, never on three forward rays alone.
-        radius=hypot(90,max(140,self.geo.start))
         if self.pivot_origin is not None:
             t,origin=self.pivot_origin
             if now-t>2.6 or np.linalg.norm(self.raw[:2]-origin)>32:
                 self.pivot_origin=None
         self.pivot_denial=None
+        # Trial unlock (Plan A): keep real-time sonar hardware clearance only;
+        # temporarily disable BORDER / REAR / SWEEP_BLOCKED soft locks.
         if self.nav.front<180 or min(self.nav.left,self.nav.right)<200:
             self.pivot_denial='RANGE_WAIT'
         elif now-self.last_block<.12:
             self.pivot_denial='SETTLE'
-        elif min(x,y,6200-x,2000-y)<radius+32+min(self.error,200.):
-            self.pivot_denial='BORDER'
-        elif self.pivot_origin is None and not any(
-                .2<=now-t<2.6 and -350<=f<=-110 and abs(r)<95
-                for t,p in reversed(self.clear) for r,f in [relative(self.pose,p[:2])]):
-            self.pivot_denial='REAR'
-        elif (any(hypot(o['x']-x,o['y']-y)<radius+80 for o in self.clearance_points)
-              or any(np.linalg.norm(p-self.pose[:2])<radius+30 for t,p in self.echoes if now-t<.6)):
-            self.pivot_denial='SWEEP_BLOCKED'
         return self.pivot_denial is None
 
     def _permissions(self,now):
         n=self.nav
         pivot=self._pivot_clear(now)
+        # Trial unlock (Plan A): keep real-time sonar clearances matching STM32
+        # rescue_permitted; temporarily disable border / weak_travel / LOST locks.
         drive=n.front>230 and min(n.left,n.right)>=180 and now-self.last_block>=.12
-        # Keep vehicle center inside the mat and the next short roll clear.
-        x,y=self.pose[:2]
-        if min(x,y,6200-x,2000-y)<110:
-            drive=False
-        if self.confidence=='LOST':
-            drive=False
-            pivot=(pivot and self._prior(now) is not None and self.geo.calibrated and
-                   0<=now-self.last_frame<=.18 and self.blind_turn<26 and self.error<500)
-        if self.confidence in ('LOW','LOST') and self.weak_travel>=65:
-            drive=pivot=False
         return dict(forward=drive,left=drive and n.left>=205,right=drive and n.right>=205,
                     turn_l=pivot and n.left>=225,turn_r=pivot and n.right>=225)
 
     def _map_offset(self, can_turn=True, permissions=None, now=0.):
         self.target = None
         self.map_reason = 'UNLOCALIZED'
-        if not self._localized(410. if self.confidence=='LOW' else 300.) or self.relock_pending or self.seen<8 or self.good_nav<2:
+        if not self.anchored or self.route_end or self.good_nav<2:
             return None
-        j,dist = nearest(self.pose[:2],self.progress,16,40)
-        if dist>450 or j>=len(LINE)-10:
+        j,dist = nearest(self.pose[:2],self.progress,25,60)
+        if dist>900 or j>=len(LINE)-2:
             return None
         self.map_reason = 'NO_TARGET'
         options=[]
-        # Recheck the locked target each cycle. The smallest feasible turn
-        # matters more than a short intercept beside an obstacle.
-        candidates=list(range(max(j+9,self.progress+3),min(j+40,len(LINE)-4),3))
+        # Trial unlock (Plan A): widen target search and drop border / historical
+        # obstacle ray / strict heading-mismatch filters; keep real-time sonar permissions.
+        candidates=list(range(max(j+6,self.progress+2),min(j+55,len(LINE)-2),3))
         if self.goal is not None and self.goal>j:
             candidates.insert(0,self.goal)
         for k in candidates:
@@ -1008,9 +990,7 @@ class Navigator:
             r,f=relative(self.pose,LINE[k])
             length=hypot(r,f)
             angle=atan2(r,f)
-            if not 105<=length<=505 or abs(angle)>3.11:
-                continue
-            if min(*LINE[k],6200-LINE[k,0],2000-LINE[k,1])<105:
+            if not 80<=length<=900 or abs(angle)>3.11:
                 continue
             if not can_turn and abs(angle)>(.16 if self.turning else .48):
                 self.map_reason = 'CLEARANCE'
@@ -1022,23 +1002,11 @@ class Navigator:
                 if not permissions[key]:
                     self.map_reason='CLEARANCE'
                     continue
-            ray=(LINE[k]-self.pose[:2])/length
-            if any(np.linalg.norm(v-ray*max(0,min(v@ray,length)))<130
-                   for t,p in self.echoes if now-t<.55 for v in [p-self.pose[:2]]):
-                self.map_reason='CLEARANCE'
-                continue
-            for o in self.clearance_points:
-                v=np.array([o['x'],o['y']])-self.pose[:2]
-                if np.linalg.norm(v-ray*max(0,min(v@ray,length)))<155:
-                    self.map_reason = 'CLEARANCE'
-                    break
-            else:
-                mismatch=abs(wrap(tangent(k)-self.pose[2]-angle))
-                if mismatch<1.65:
-                    options.append((abs(length-230)+80*abs(angle)+65*mismatch,k,angle))
-                    if k==self.goal:
-                        options=[options[-1]]
-                        break
+            mismatch=abs(wrap(tangent(k)-self.pose[2]-angle))
+            options.append((abs(length-230)+80*abs(angle)+65*mismatch,k,angle))
+            if k==self.goal:
+                options=[options[-1]]
+                break
         if not options:
             self.goal=None
             return None
@@ -1141,20 +1109,6 @@ class Navigator:
         if not preview and self.budget.get('attempts',0)>self.last_attempt:
             self.last_attempt=self.budget['attempts']
             self.goal=None
-        if self.confidence in ('LOW','LOST') and self.weak_travel>=65:
-            return 'PROBE_LIMIT',None
-        if self.confidence=='LOST':
-            # No target coordinates from an invalid fix. Only try reacquiring
-            # within the last trusted corridor, toward its tangent.
-            if self._prior(now) is None or not self.geo.calibrated or not 0<=now-self.last_frame<=.18:
-                return 'UNLOCALIZED',None
-            if self.blind_turn>=26:
-                return 'PROBE_LIMIT',None
-            delta=wrap(tangent(self.progress)-self.pose[2])
-            preferred='turn_l' if delta<0 else 'turn_r'
-            if abs(delta)<.10 or not self.motion[preferred]:
-                return 'CLEARANCE',None
-            return 'SEARCH',clip(delta,min(14.,28.-self.blind_turn)*pi/180)
         old=self.goal
         angle=self._map_offset(self.motion['turn_l'] or self.motion['turn_r'],self.motion,now)
         if angle is not None:
@@ -1172,7 +1126,7 @@ class Navigator:
             r,f=relative(self.pose,aim)
             delta=atan2(r,f)
             turn='turn_r' if delta>0 else 'turn_l'
-            if abs(delta)>.28 and self.motion[turn] and n.scan<460:
+            if abs(delta)>.28 and self.motion[turn] and n.scan<2000:
                 self.target=xy(aim)
                 return 'ADJUST',clip(delta,.32)
         return self.map_reason,None
@@ -1208,7 +1162,7 @@ class Navigator:
                 why,angle=self._plan(now,False)
                 if angle is not None:
                     self.plan_angle=round(degrees(angle),1)
-                    speed={'HIGH':19,'MEDIUM':16,'LOW':14,'LOST':13}[self.confidence]
+                    speed={'HIGH':20,'MEDIUM':20,'LOW':20,'LOST':20}[self.confidence]
                     if abs(angle)>(.16 if self.turning else .48) or why in ('ADJUST','SEARCH'):
                         if self.pivot_origin is None:
                             self.pivot_origin=(now,self.raw[:2].copy())
@@ -1216,7 +1170,7 @@ class Navigator:
                         self.proposal='MAP_TURN'
                         self.stage='TURN' if why=='OK' else why
                         if n.front<260 or why!='OK':
-                            speed=min(speed,15)
+                            speed=min(speed,19)
                         cmd=VisionDecision(speed_hint=speed,line_offset=round(clip(degrees(angle)/2,83)),source=MAP_TURN)
                     elif self.turning:
                         self.turning=False
