@@ -33,8 +33,8 @@ typedef struct {
 } BlackboxRecord;
 
 _Static_assert(sizeof(BlackboxRecord) == 24u, "BlackboxRecord must be 24 bytes");
-_Static_assert(BLACKBOX_CAPACITY * sizeof(BlackboxRecord) <= 1024u, "Blackbox page overflow");
-_Static_assert((unsigned)AVOID_LINE_TIMEOUT <= FAULT_MASK && (unsigned)GUIDE_BLOCKED <= FAULT_MASK,
+_Static_assert(BLACKBOX_CAPACITY * sizeof(BlackboxRecord) + 16u == 1024u, "Blackbox page overflow");
+_Static_assert((unsigned)AVOID_LINE_TIMEOUT <= FAULT_MASK && (unsigned)GUIDE_SETTLE <= FAULT_MASK,
                "Blackbox fault overflow");
 
 static unsigned blackbox_count;
@@ -67,6 +67,17 @@ static unsigned exit_code(const char *reason)
         }
         if (*a == *b) return i;
     }
+    return EXIT_MASK;
+}
+
+static unsigned summary_exit(const char *reason)
+{
+    if (!reason) return 0;
+    const unsigned code = exit_code(reason);
+    if (code != EXIT_MASK) return code;
+    if (*reason == 'E') return 33; /* ENCODER */
+    if (*reason == 'S') return 32; /* SCAN_LIMIT */
+    if (*reason == 'V') return 34; /* VERIFY */
     return EXIT_MASK;
 }
 
@@ -155,6 +166,22 @@ static void blackbox_log(uint32_t now, const ControlStatus *status, bool leaving
         while ((FLASH->SR & FLASH_SR_BSY) != 0u) {
         }
     }
+    /* Only write the last 16 bytes at stop, never during live control.
+     * Write signature last. Legacy pages leave the tail erased. */
+    if (status->state != DRIVING && avoid->rescue_start) {
+        volatile uint16_t *tail = (volatile uint16_t *)(BLACKBOX_FLASH_ADDR + 1008u);
+        const uint16_t fields[] = {
+            (uint16_t)avoid->rescue_start, (uint16_t)(avoid->rescue_start >> 16),
+            avoid->rescue_twice, avoid->rescue_turn, avoid->attempts, avoid->retries,
+            (uint16_t)summary_exit(avoid->rescue_exit), 0x31bbu
+        };
+        if (tail[7] == UINT16_MAX) {
+            for (unsigned i = 0; i < 8; ++i) {
+                tail[i] = fields[i];
+                while ((FLASH->SR & FLASH_SR_BSY) != 0u) {}
+            }
+        }
+    }
     FLASH->CR &= ~FLASH_CR_PG;
     FLASH->SR = FLASH_SR_EOP | FLASH_SR_PGERR | FLASH_SR_WRPRTERR;
     FLASH->CR |= FLASH_CR_LOCK;
@@ -185,9 +212,9 @@ void Blackbox_Dump(void)
     _Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_RESCUE + 1, "bb phase_names mismatch");
     static const char *const fault_names[] = { "-", "SONAR", "NOSP", "TO", "LINETO" };
     static const char *const guide_names[] = {
-        "-", "STALE", "INVALID", "CONFIRM", "DRIVING", "GRAY", "BLOCKED"
+        "-", "STALE", "INVALID", "CONFIRM", "DRIVING", "GRAY", "BLOCKED", "WAIT", "FRONT", "LEFT", "RIGHT", "SETTLE"
     };
-    _Static_assert(sizeof guide_names / sizeof guide_names[0] == GUIDE_BLOCKED + 1, "bb guide_names mismatch");
+    _Static_assert(sizeof guide_names / sizeof guide_names[0] == GUIDE_SETTLE + 1, "bb guide_names mismatch");
 
     const BlackboxRecord *recs = (const BlackboxRecord *)BLACKBOX_FLASH_ADDR;
     const uint8_t magic = recs[0].magic;
@@ -256,6 +283,23 @@ void Blackbox_Dump(void)
         DebugUart_Write("\r\n");
         DebugUart_Flush();
     }
+    const uint16_t *tail = (const uint16_t *)(BLACKBOX_FLASH_ADDR + 1008u);
+    if (tail[7] == 0x31bbu) {
+        DebugUart_Write("BB MAP_START=");
+        DebugUart_Number((int32_t)(tail[0] | (uint32_t)tail[1] << 16));
+        DebugUart_Write(" MM=");
+        DebugUart_Number(tail[2]/2);
+        DebugUart_Write(" TURN_MM=");
+        DebugUart_Number(tail[3]);
+        DebugUart_Write(" ATTEMPTS=");
+        DebugUart_Number(tail[4]);
+        DebugUart_Write(" RETRIES=");
+        DebugUart_Number(tail[5]);
+        DebugUart_Write(" EXIT=");
+        DebugUart_Write(tail[6]<EXIT_COUNT ? exit_names[tail[6]] :
+                        tail[6]==32 ? "SCAN_LIMIT" : tail[6]==33 ? "ENCODER" : tail[6]==34 ? "VERIFY" : "OTHER");
+        DebugUart_Write("\r\n");
+    }
     DebugUart_Write("=== END BLACKBOX ===\r\n");
     DebugUart_Flush();
 }
@@ -277,6 +321,7 @@ void Blackbox_Update(uint32_t now, const ControlStatus *status)
     /* Preserve the last decision through braking and the transition out of
      * rescue, even if control has already reset the live vision state. */
     const bool rescue = avoid->phase == AVOID_RESCUE ||
+        (avoid->phase == AVOID_VERIFY && avoid->check.search == AVOID_RESCUE) ||
         (avoid->phase == AVOID_FOLLOW && status->recovery == RECOVERY_WAIT);
     if (rescue && !in_rescue) {
         last_guide = GUIDE_IDLE;

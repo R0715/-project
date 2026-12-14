@@ -6,14 +6,15 @@ typedef enum { VIS_PASSIVE, VIS_STEER } VisionMode;
 enum { GUIDE_CAMERA = 1, GUIDE_MEMORY = 2, GUIDE_MAP = 4, GUIDE_SWEEP = 8, GUIDE_SPIN = 16 };
 typedef enum {
     GUIDE_IDLE, GUIDE_STALE, GUIDE_INVALID, GUIDE_CONFIRM, GUIDE_DRIVING,
-    GUIDE_GRAY, GUIDE_BLOCKED
+    GUIDE_GRAY, GUIDE_BLOCKED, GUIDE_WAIT, GUIDE_FRONT, GUIDE_LEFT, GUIDE_RIGHT, GUIDE_SETTLE
 } GuideReason;
 typedef struct {
     VisionMode mode;
     GuideReason reason;
     uint32_t last_new_ms;
     uint8_t seq;
-    bool pending;
+    bool pending, pivot;
+    int8_t angle; /* signed units of two degrees */
     int8_t left, right;
     uint8_t source;
 } VisionRecovery;

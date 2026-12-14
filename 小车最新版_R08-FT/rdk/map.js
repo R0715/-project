@@ -14,8 +14,8 @@ const paint=(id,values)=>{
 }
 const legend={
   base:['原始图案','#647772'],line:['标准赛道','#142e32'],raw:['纯编码器','#be7c30'],
-  fused:['融合位置','#146fd2'],seen:['相机观测','#08a57b'],memory:['短时记忆','#9656cf'],
-  obstacles:['障碍 · 橙色为估计','#d3453e'],target:['回线参考','#e6af08'],scan:['扫描','#1aaebf'],
+  fused:['融合位置 · 虚线为推算','#146fd2'],seen:['相机观测','#08a57b'],memory:['短时记忆','#9656cf'],
+  obstacles:['障碍 · 橙色为估计','#d3453e'],target:['回线参考','#e6af08'],scan:['定向转角 / 历史扫描','#1aaebf'],
   uncertainty:['估计范围','#87acd2']
 }
 let course, local=false, current, replay=false, rows=[], playing=false, paused=false, clear=0, generation=0
@@ -35,10 +35,13 @@ function located(n){
   return !!(n.anchored&&n.pose&&n.localized!==false&&n.error<=155&&
     n.pose[0]>=0&&n.pose[0]<=6200&&n.pose[1]>=0&&n.pose[1]<=2000&&(n.online||n.ended))
 }
+function estimated(n){
+  return !!(n.anchored&&n.pose&&n.estimate!==false&&n.pose[0]>=0&&n.pose[0]<=6200&&n.pose[1]>=0&&n.pose[1]<=2000)
+}
 const sideLabel=o=>({L:'左',R:'右'})[o.side]||'?'
 function draw(){
   if(!course||!canvas.clientWidth)return
-  const n=current||{}, pose=n.pose, fixed=located(n)
+  const n=current||{}, pose=n.pose, fixed=estimated(n)
   const dpr=Math.min(2,window.devicePixelRatio||1),w=canvas.clientWidth,h=canvas.clientHeight
   canvas.width=w*dpr;canvas.height=h*dpr;cx.scale(dpr,dpr)
   const z=local&&fixed?Math.min(w/1350,h/1100):Math.min((w-16)/6200,(h-12)/2000)
@@ -74,50 +77,62 @@ function draw(){
       cx.fillText(o.track?sideLabel(o):o.confirmed?o.section:'?',0,0);cx.restore()
     }
   }
+  // Render history even if the current packet has no usable pose. Break
+  // segments at a missing interval or a relock instead of drawing a jump.
+  for(const layer of ['raw','fused']){
+    if(!visible(layer))continue
+    let segment=[], dashed=false
+    const flush=()=>path(segment.map(a=>layer==='raw'?a.slice(3,5):a.slice(1,3)),
+      layer==='fused'&&dashed?'#bb6906':colors(layer),layer==='raw'?2:3,layer==='raw'?[6,4]:dashed?[4,5]:[])
+    for(const a of n.trail||[]){
+      const b=segment.at(-1), dr=!!a[5]
+      if(b&&(a[0]-b[0]>300||(layer==='fused'&&Math.hypot(a[1]-b[1],a[2]-b[2])>180))){
+        flush();segment=[]
+      }else if(b&&dr!==dashed){flush();segment=[b]}
+      dashed=dr;segment.push(a)
+    }
+    flush()
+  }
   if(!fixed){drawObstacles();return}
   const p=pose.slice(0,2)
   if(visible('uncertainty'))dot(p,n.error,'#1682ff30')
-  if(visible('raw'))path((n.trail||[]).map(a=>a.slice(3)),colors('raw'),2,[6,4])
-  if(visible('fused')){
-    let segment=[]
-    for(const a of n.trail||[]){
-      if(segment.length&&a[0]-segment.at(-1)[0]>300){path(segment.map(x=>x.slice(1)),colors('fused'),3);segment=[]}
-      segment.push(a)
-    }
-    path(segment.map(x=>x.slice(1)),colors('fused'),3)
-  }
   if(visible('scan'))for(const [deg,,x=p[0],y=p[1]] of n.scan||[]){
     const t=deg*Math.PI/180
     path([[x,y],[x+310*Math.cos(t),y+310*Math.sin(t)]],'#1aaebf4d',2)
   }
   if((n.projected||n.calibrated)&&visible('seen'))path(n.seen,colors('seen'),4)
   if((n.projected||n.calibrated)&&visible('memory'))for(const a of n.memory||[])dot(a,3/z,colors('memory'))
-  if(visible('target')&&n.target){path([p,n.target],colors('target'),3,[5,4]);dot(n.target,4/z,colors('target'))}
+  if(visible('target')&&n.target){path(n.plan?.length?n.plan:[p,n.target],colors('target'),3,[5,4]);dot(n.target,4/z,colors('target'))}
   drawObstacles()
   cx.translate(...p);cx.rotate(pose[2]*Math.PI/180);cx.scale(1/z,1/z)
   cx.beginPath();cx.moveTo(15,0);cx.lineTo(-10,-9);cx.lineTo(-6,0);cx.lineTo(-10,9);cx.closePath()
-  cx.lineWidth=2;cx.strokeStyle='white';cx.stroke();cx.fillStyle=n.online?'#146fd2':'#647772';cx.fill()
+  cx.lineWidth=2;cx.strokeStyle='white';cx.stroke();cx.fillStyle=!n.online?'#647772':located(n)?'#146fd2':'#bb6906';cx.fill()
 }
 const control={LOCAL:'底层控制',LIVE:'实时视觉',MEM:'记忆引导',MAP:'地图引导',SWEEP:'局部搜索',SPIN:'整周搜索',STOP:'已停车',WAIT:'等待',HOLD:'等待引导'}
-const codes={ENCODER:'轮差异常',ACTIVE_WAIT:'等待',CONFLICT:'观测冲突',NO_CAMERA:'无相机',NO_NAV:'无新遥测',DISCONNECTED:'本次救援已禁用',UNCALIBRATED:'未标定',AMBIG:'图案或遮挡',NO_LINE:'未见主线',TIME:'救援超时',DISTANCE:'里程到限',VERIFY:'救援后验线失败',HANDOFF:'引导后交接',ACTIVE:'救援中',LOCAL:'灰度恢复',SPLIT:'分离黑段',OFFSET:'横向偏移',OK:'通过',LIMIT:'纠偏到限',LOST:'纠偏时丢线',INVALID:'无有效线',STALE:'帧过期',SCAN_LIMIT:'搜索保护',LINK:'引导中断',CLEARANCE:'净空不足',LINE_LOST:'丢线超时'}
+const codes={NO_TARGET:'附近没有可达的回线点',RECHECK:'超声复核后按视觉判侧',SIDE:'视觉判侧',MAP_TURN:'地图定向转向',RETRY:'验线未通过，重新规划',SETTLE:'刹停复核',VISION:'视觉判侧直转',SONAR:'超声直转',SCAN:'超声扫描后转出',ENCODER:'轮差异常',ACTIVE_WAIT:'等待',CONFLICT:'观测冲突',NO_CAMERA:'无相机',NO_NAV:'无新遥测',DISCONNECTED:'本次救援已禁用',UNCALIBRATED:'未标定',AMBIG:'图案或遮挡',NO_LINE:'未见主线',TIME:'救援超时',DISTANCE:'里程到限',VERIFY:'救援后验线失败',HANDOFF:'引导后交接',ACTIVE:'救援中',LOCAL:'灰度恢复',SPLIT:'分离黑段',OFFSET:'横向偏移',OK:'通过',LIMIT:'纠偏到限',LOST:'纠偏时丢线',INVALID:'无有效线',STALE:'帧过期',SCAN_LIMIT:'累计转角到限',LINK:'引导中断',CLEARANCE:'净空不足',LINE_LOST:'丢线超时'}
 const states={WAIT:'待发车',DRIVING:'行驶中',TRACK:'灰度循迹',PROBE:'探线',WAIT_LINE:'等待回线',TURN_LEFT:'左转',TURN_RIGHT:'右转',VISION_GUIDE:'视觉引导',VISION_HOLD:'等待视觉',VISION_RESCUE:'视觉救援',
   'STOP FINISH':'终点停车','STOP LINE_LOST':'丢线停车','STOP LINE_AMBIGUOUS':'线形不明确停车','STOP MOTOR_INIT':'电机初始化失败','STOP ENCODER_RATE':'编码器速率异常','STOP CONTROL_TIMEOUT':'控制超时','STOP CORNER_TIMEOUT':'转弯超时','STOP AVOIDANCE':'避障失败停车','STOP AVOIDANCE_STALL':'避障停滞','STOP MOTOR_CONFIG':'电机配置异常','STOP SYSTICK':'系统时钟异常','STOP SONAR_INIT':'超声初始化失败'}
 const phases={WAIT:'待发车',FOLLOW:'循迹',CHECK:'复核障碍',SCAN:'扫描障碍',TURN_OUT:'向外绕行',SHIFT_OUT:'向外移位',ALIGN:'对正黑线',PASS:'通过障碍',TURN_IN:'转回赛道',REJOIN:'搜索回线',STOPPED:'已停止',VERIFY:'回线验线',RESCUE:'丢线救援'}
-const reasons={IDLE:'空闲',STALE:'视觉帧过期',INVALID:'无有效引导',CONFIRM:'等待连续帧确认',DRIVING:'正在引导',GRAY:'灰度检出黑线',BLOCKED:'引导受阻',LOCKED:'已锁定'}
+const reasons={WAIT:'制动复测',LEFT:'左侧净空不足',RIGHT:'右侧净空不足',FRONT:'前方净空不足',SETTLE:'分段刹停复测',IDLE:'空闲',STALE:'视觉帧过期',INVALID:'无有效引导',CONFIRM:'等待连续帧确认',DRIVING:'正在引导',GRAY:'灰度检出黑线',BLOCKED:'引导受阻',LOCKED:'已锁定'}
 Object.assign(codes,{
+  SWEEP_BLOCKED:'旋转范围有障碍',REAR:'近期车尾通路不足',BORDER:'接近场地边界',SCAN_CONFIRM:'本次扫描复核',
+  HIGH:'高',MEDIUM:'中',LOW:'低',IDLE:'未求援',PREPARE:'只预规划，未授权',REPLAN:'重选目标',TURN:'定向转向',DRIVE:'差速前进',
+  TURN_R:'原地右转',TURN_L:'原地左转',BRAKE:'制动',GRAY:'灰度接管',FRONT:'前方受阻，等候复测',RANGE_WAIT:'距离不足，制动复测',
+  SEARCH:'小角度恢复定位',PROBE_LIMIT:'试探额度已用完',ADJUST:'调整朝向后重算',CURRENT_PIN:'本次地图共识',LOCAL_LINE:'当前赛道线',
+  ECHO_MISMATCH:'回波距离不符',VOTE_CONFLICT:'观测不足或冲突',
   '-':'无故障',SONAR:'超声异常',NO_SPACE:'绕行空间不足',MANEUVER_TIMEOUT:'绕行动作超时',LINE_TIMEOUT:'找线超时',
   APPROACH:'接近障碍',BLOCK_F:'前方受阻',BLOCK_L:'左侧受阻',BLOCK_R:'右侧受阻',NEAR_F:'前方过近',NEAR_L:'左侧过近',NEAR_R:'右侧过近',
   POST_F:'回线后前方有障碍',POST_NEW:'回线后另一侧触发',POST_OLD:'回线后原侧触发',
   COVER:'黑线覆盖不足',EDGE:'边缘触线不稳',GAP:'空白段过长',INTERRUPT:'验线中断',INTERRUPTED:'救援中断',JUMP:'线位突变',MASK:'灰度分布异常',RANGE:'障碍距离不足',STEP:'轮位移异常',WHEEL:'车轮行程不足',STOP:'停车',TIMEOUT:'超时',RESET:'已重置',
   MATCH:'与底图吻合',UNMATCHED:'未匹配',NONE:'无',memory:'短时记忆',map:'地图引导',sweep:'局部搜索',spin:'整周搜索',
-  CONFIRM:'等两帧确认',DELAY:'未到时机',EXPIRED:'记忆过期',GRAY_OK:'灰度记忆可用',
+  CONFIRM:'等两帧确认',DELAY:'未到时机',EXPIRED:'记忆过期',GRAY_OK:'灰度验线成功',
   UNLOCALIZED:'定位不足',OBSTACLE:'正前方障碍',SCANNING:'扫线进行中',OBSERVE:'观察模式',STOP:'已停车'
 })
-const stratState={ACTIVE:'接管中',READY:'可用',DISABLED:'已禁用',BLOCKED:'拦截'}
+const stratState={ACTIVE:'已给出建议',READY:'可用',DISABLED:'已禁用',BLOCKED:'拦截'}
 function strategyText(strat){
   if(!strat)return '—'
   const names=[['live','实时'],['mem','记忆'],['map','地图'],['sweep','扫线'],['spin','360°']]
-  return names.map(([k,label])=>{
+  return names.filter(([k])=>strat[k]).map(([k,label])=>{
     const item=strat[k]
     if(!item)return label+':—'
     const s=stratState[item.state]||item.state
@@ -140,14 +155,14 @@ function eventText(line,mode){
 }
 function render(n,v={},s={},logs=[]){
   current=n;draw()
-  const mode={observe:'观察模式',full:'完整救援',live:'视觉模式'}[n.mode]
+  const mode={observe:'观察模式',full:'辅助模式',live:'辅助模式'}[n.mode]
   const owner=n.ended?'STOP':n.online?n.source:s.stopped?'STOP':s.fresh?s.owner:'WAIT'
   put('mode',mode||'只读');put('authority',explain(owner,control))
   const cities=['西安','敦煌','喀什','巴格达','罗马']
-  put('stage',located(n)?'第 '+n.section+' 段 · '+cities[n.section-1]+' → '+cities[n.section]:n.ms?'位置未知 · 暂停标注':'等待起点定位')
-  put('quality',n.calibrated?'已标定 · 位置估计':n.projected?'试标定 · 仅观察':'未标定 · 仅作参考')
+  put('stage',estimated(n)?'第 '+n.section+' 段 · '+cities[n.section-1]+' → '+cities[n.section]:n.ms?'保留历史 · 等待定位':'等待起点定位')
+  put('quality',(({FIX:'融合定位',DR:'里程推算 · 虚线',FROZEN:'位置冻结',UNKNOWN:'未定位'})[n.quality]||'历史记录')+' · '+(n.calibrated?'相机已标定':'相机未核验'))
   put('time',n.ms?'T + '+((n.run_ms??n.ms)/1000).toFixed(2)+' s':n.ended||s.stopped?'已停车':'待发车')
-  const fixed=located(n)
+  const fixed=estimated(n)
   paint('stats',{'轴心 X / Y · mm':fixed?n.pose.slice(0,2).join(' / '):'—','航向 · 右为 0°':fixed?n.pose[2]+'°':'—','预计误差尺度':fixed?n.error+' mm':'—','视觉横向修正':n.delta==null?'—':n.delta+' mm','视觉匹配 / 地标':(n.matches||0)+' / '+(n.landmarks||0),'已确认 / 候选':(n.obstacles||[]).filter(a=>a.confirmed).length+' / '+(n.obstacles||[]).filter(a=>!a.confirmed).length})
   const obstacles=(n.obstacles||[]).filter(o=>o.track)
   $('sideList').hidden=!obstacles.length||!visible('obstacles')
@@ -160,7 +175,7 @@ function render(n,v={},s={},logs=[]){
   }))
   const valid=v.valid??n.valid
   put('fps',replay?n.size?'已录制':'无摄像头':v.stale?'画面过期':v.camera?(v.healthy===false?'帧异常':Number(v.fps).toFixed(1)+' fps'):'相机离线')
-  paint('view',{'图像偏移':valid?(v.off??n.offset):n.ambiguous?'无法判别':'未检出','横线候选':n.finish_hint?'终点附近 · 待灰度确认':(v.fin??n.fin)?'有 · 待灰度确认':'无','前方走势':({left:'左弯',right:'右弯',straight:'直行'})[v.ahead||n.ahead]||'待确认','原检测框 · 画面位置':['未见','左','右','中'][v.obs??n.obs],'发送帧':v.tx===false||n.tx===false||n.mode==='observe'||(replay&&!n.size)?'未发送':'#'+(v.seq??n.seq??'—')})
+  paint('view',{'图像偏移':valid?(v.off??n.offset):n.ambiguous?'无法判别':'未检出','横线候选':n.finish_hint?'终点附近 · 待灰度确认':(v.fin??n.fin)?'有 · 待灰度确认':'无','前方走势':({left:'左弯',right:'右弯',straight:'直行'})[v.ahead||n.ahead]||'待确认','原检测框 · 画面位置':['未见','左','右','中'][v.obs??n.obs],'发送帧':n.mode==='observe'||!(n.tx??v.tx)?'未发送':'#'+(n.seq??v.seq??'—')})
   const used=n.used??s.used
   const ranges=(n.ranges||[]).map(a=>a===65535?'远':a||'未知').join(' / ')
   const state=s.state||n.state||(n.event?.startsWith('STOP ')?n.event:n.online?'DRIVING':n.ended?'STOP':'WAIT')
@@ -169,11 +184,25 @@ function render(n,v={},s={},logs=[]){
     '避障故障':explain(s.fault||n.fault),'灰度 · 左至右':bits,
     '左右轮 PWM 指令':n.ended||(!n.online&&s.stopped)?'已停车':n.online?n.pwm.map(a=>a/10+'%').join(' / '):s.fresh?s.pwm:'无新指令',
     '超声 L / F / R · mm':ranges||sonar,'授权 / 建议 / 实际控制':(n.allowed?'已授权':'未授权')+' · 建议 '+explain(n.proposal,control[n.proposal]?control:codes)+' · 实际 '+explain(owner,control),
-    '救援策略 · 5 级门控':strategyText(n.strategy),
+    '救援阶段 / 定位可信度':explain(n.stage,{...codes,WAIT:'制动等待',VERIFY:'灰度验线'})+' · '+explain(n.confidence,{...codes,LOST:'失效'}),
+    '规划可行方向':Object.entries(n.permissions||{}).map(([k,v])=>({forward:'直行',left:'左弧',right:'右弧',turn_l:'左旋',turn_r:'右旋'})[k]+(v?' ✓':' ×')).join('  ')||'—',
+    '目标 X / Y · mm':n.target?.join(' / ')||'—',
+    '预计转角':n.plan_angle==null?'—':(n.plan_angle<0?'左 ':'右 ')+Math.abs(n.plan_angle)+'°',
+    '核心板执行 / 反馈':explain(n.actual,{...codes,LOCAL:'底层控制'})+' · '+explain(n.why||s.why,reasons),
+    '动作尝试 / 验线重试':(n.budget?.attempts??'—')+' / '+(n.retries??0),
+    '最近预算结余 · 时间 / 里程 / 转角':n.budget?.ms!=null?(n.budget.ms/1000).toFixed(1)+' s · '+n.budget.mm+' mm · '+n.budget.deg+'°':'—',
+    '原地转向限制':explain(n.pivot_denial,codes),
+    '最近 MAP 执行 · 左右 PWM':n.last_action? n.last_action.pwm.map(a=>a/10+'%').join(' / ')+' · '+n.last_action.ms+' ms':'—',
+    '最近一次拒绝':explain(n.last_denial,reasons),
+    '判侧依据':explain(n.side_basis,codes),
+    '救援策略':strategyText(n.strategy),
+    '局部判侧 · 障碍物':({1:'左侧',2:'右侧'})[n.side_hint]||'暂无可靠判侧',
+    '实际选边依据':explain(n.side_source,{...codes,SONAR:'超声直转'}),'实际绕行':({'-1':'左绕','1':'右绕'})[n.bypass]||'—',
+    '遥测坏帧':n.bad_nav??'—',
     '主要拦截原因':explain(n.block_reason,codes),
     '本趟执行过的引导':Object.entries(control).filter(([k])=>used&({LIVE:1,MEM:2,MAP:4,SWEEP:8,SPIN:16}[k]||0)).map(a=>explain(a[0],control)).join(' / ')||'无',
-    '交还循迹 / 当前扫描':(n.hands??s.handoffs??0)+' 次 · '+(n.angle||0)+'°',
-    '避障触发':explain(s.trigger||n.trigger),'验线结果':explain(s.verify||n.verify),'引导状态':explain(s.why||n.why,reasons),'救援结果':explain(s.result||n.result),
+    '交还循迹 / 窗口累计转角':(n.hands??s.handoffs??0)+' 次 · '+(n.angle||0)+'°',
+    '避障触发':explain(s.trigger||n.trigger),'验线结果':explain(s.verify||n.verify),'引导状态':explain(s.why||n.why,reasons),'救援结果':explain(n.result||s.result,{...codes,...states}),
     '重新定位':n.relocks==null?'—':n.relocks+' 次',
     '前方线点 · 右 / 前':(v.ground||n.ground)?(v.ground||n.ground).join(' / ')+' mm':'—',
     '路线候选':explain(n.candidate),
@@ -218,8 +247,8 @@ async function show(i){
   shown=i
   $('seek').value=i
   const prefix=rows.slice(0,i+1)
-  const trail=prefix.filter(located).map(x=>[x.ms,...x.pose.slice(0,2),...x.raw])
-  const scan=prefix.filter(x=>located(x)&&['SPIN','SWEEP'].includes(x.source)).map(x=>[x.pose[2],x.source,...x.pose.slice(0,2)])
+  const trail=prefix.filter(x=>estimated(x)&&x.raw&&(x.online||x.ended)).map(x=>[x.ms,...x.pose.slice(0,2),...x.raw,+!located(x)])
+  const scan=prefix.filter(x=>estimated(x)&&(['SPIN','SWEEP'].includes(x.source)||(x.source==='MAP'&&x.pwm?.[0]*x.pwm?.[1]<0))).map(x=>[x.pose[2],x.source,...x.pose.slice(0,2)])
   render({...n,trail,scan},{},{},prefix.slice(-100).filter((x,i,a)=>x.event&&(!i||x.event!==a[i-1].event)).map(x=>({ts:Infinity,t:(x.t/1000).toFixed(1),line:x.event})))
   film.hidden=!decoded
   $('empty').hidden=!!decoded

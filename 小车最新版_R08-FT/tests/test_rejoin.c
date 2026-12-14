@@ -395,7 +395,7 @@ static void test_last_alignment(void)
     assert(distance.a.phase == AVOID_RESCUE);
     assert(tick(&split, 0x55, 1).action == AVOID_BRAKE && split.a.phase == AVOID_RESCUE);
     assert(sample(&blocked, 0x60, 0, 0, 5, 140).action == AVOID_BRAKE);
-    assert(blocked.a.phase == AVOID_STOPPED);
+    assert(blocked.a.phase == AVOID_RESCUE);
     for (int i = 0; i < 40; ++i) tick(&r, 0x18, 1);
     assert(r.a.phase == AVOID_VERIFY);
     Run rejected = r;
@@ -466,7 +466,9 @@ static void test_grace_and_rescue_bounds(void)
     r = start(AVOID_REJOIN, 1);
     r.now = r.a.phase_ms + 8995;
     assert(tick(&r, 0, 0).action == AVOID_BRAKE && r.a.phase == AVOID_RESCUE);
-    assert(sample(&r, 0, 0, 0, 5, 130).action == AVOID_BRAKE && r.a.phase == AVOID_STOPPED);
+    assert(sample(&r, 0, 0, 0, 5, 130).action == AVOID_REQUEST_VISION && r.a.phase == AVOID_RESCUE);
+    assert(!rescue_permitted(&r.a, 0, false) && !rescue_permitted(&r.a, 1, true));
+    assert(sample(&r, 0, 0, 0, 5, 80).action == AVOID_BRAKE && r.a.phase == AVOID_STOPPED);
 }
 
 static Run pivoting(int side)
@@ -477,6 +479,43 @@ static Run pivoting(int side)
     r.a.check.search_ms = 10;
     r.a.rejoin_travel_mm = 500;
     return r;
+}
+
+static void test_steep_crossing(void)
+{
+    for (int side=-1;side<=1;side+=2) {
+        Run r = start(AVOID_ALIGN,side);
+        r.a.phase_ms=r.now;
+        r.a.check.search=AVOID_REJOIN;
+        r.a.check.search_ms=10;
+        r.a.check.search_left=r.a.check.search_right=-500;
+        r.a.entry_left_mm=r.left;
+        r.a.entry_right_mm=r.right;
+        r.a.entry_yaw_mm=side*355;
+        r.a.align_start_yaw_mm=-side*355;
+        for(int i=0;i<6;i++) assert(tick(&r,1,0).action==AVOID_BRAKE);
+        AvoidanceCommand motion=tick(&r,3,1);
+        assert(motion.left_pwm==155 && motion.right_pwm==155);
+        for(int i=0;i<53;i++) tick(&r,0x0c,1);
+        assert(r.a.align_stage==1 && r.a.phase==AVOID_ALIGN);
+        tick(&r,0x55,0);
+        assert(r.a.phase==AVOID_REJOIN && r.a.steep_miss);
+        for(int i=0;i<15 && r.a.phase==AVOID_REJOIN;i++) tick(&r,0,1);
+        assert(r.a.phase==AVOID_RESCUE);
+    }
+    Run drift=start(AVOID_REJOIN,1);
+    drift.a.failed_align=1;
+    drift.a.entry_left_mm=drift.a.entry_right_mm=-470;
+    drift.a.entry_yaw_mm=235;
+    drift.a.lateral_scaled=-210000;
+    for(int i=0;i<82 && drift.a.phase==AVOID_REJOIN;i++) tick(&drift,0,1);
+    assert(drift.a.phase==AVOID_RESCUE);
+    Run r=start(AVOID_RESCUE,1);
+    r.a.rescue_left=r.left; r.a.rescue_right=r.right;
+    for(int i=0;i<4;i++) sample(&r,0,0,0,5,192);
+    r.a.ranges[0].raw_mm=205;
+    assert(!rescue_permitted(&r.a,0,false) && !rescue_permitted(&r.a,-1,true));
+    assert(rescue_permitted(&r.a,1,true));
 }
 
 static void test_directional_alignment(void)
@@ -577,6 +616,7 @@ int main(void)
     test_last_alignment();
     test_grace_and_rescue_bounds();
     test_late_stripe();
+    test_steep_crossing();
     test_directional_alignment();
     test_transverse();
     return 0;

@@ -59,7 +59,7 @@ class MjpegStreamServer:
             self._last_image = time.monotonic()
 
     def push_stm32_line(self, line: str) -> None:
-        if line.startswith("NAV2 "):
+        if line.startswith(("NAV2 ", "BUDGET ")):
             return
         now = time.time()
         t_str = time.strftime("%H:%M:%S", time.localtime(now)) + f".{int((now % 1) * 10)}"
@@ -96,7 +96,7 @@ class MjpegStreamServer:
                 s.update(verify=fields.get("VERIFY_EXIT"), correction=fields.get("EXT") == "1",
                          bend=fields.get("BEND") == "1")
                 if s.get("result") == "ACTIVE":
-                    s["result"] = "LOCAL" if s["verify"] == "OK" else "VERIFY"
+                    s["result"] = "RETRY" if "RETRY" in fields else "LOCAL" if s["verify"] == "OK" else "VERIFY"
             elif line.startswith("RESCUE_EXIT="):
                 s["result"] = fields.get("RESCUE_EXIT")
             elif line.startswith("GUIDE="):

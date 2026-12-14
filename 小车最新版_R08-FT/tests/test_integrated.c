@@ -72,7 +72,7 @@ static void publish(uint8_t seq, int8_t offset, uint8_t flags)
 {
     camera.has_received = true;
     camera.last_rx_ms = simulated_ms;
-    camera.latest = (VisionDecision){ .speed_hint=45, .line_offset=offset, .flags=flags, .seq=seq };
+    camera.latest = (VisionDecision){ .speed_hint=19, .line_offset=offset, .flags=flags, .seq=seq };
     ++camera.rx_frames;
     advance(SAMPLE_MS);
 }
@@ -261,6 +261,9 @@ static void test_bypass_rejoins_tracking(void)
         advance(SAMPLE_MS);
     }
     assert(run_state == DRIVING && !avoidance.post_bypass);
+    /* Rearming sonar after 120 mm must not release the 250 mm slow handoff. */
+    assert(pwm_left == 220 && pwm_right == 220);
+    advance(1000);
     assert(pwm_left == 280 && pwm_right == 280);
 }
 
@@ -280,44 +283,47 @@ static void reach_rescue(void)
 static void start_bypass_rescue(void)
 {
     reach_rescue();
-    publish(100, -31, VISION_FLAG_LINE_VALID);
+    publish(100, -31, VISION_MAP_DRIVE);
     assert(vision.pending && !pwm_left && !pwm_right);
-    publish(101, -31, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_STEER && pwm_left < pwm_right && pwm_right == 220);
+    publish(101, -31, VISION_MAP_DRIVE);
+    assert(vision.mode == VIS_STEER && pwm_left < pwm_right && pwm_right == 190);
 }
 
 static void test_bypass_rescue(void)
 {
     start_bypass_rescue();
     assert(Control_Status().guide_active && !Control_Status().guide_handoffs);
-    publish(102, 31, VISION_FLAG_LINE_VALID);
-    assert(pwm_left == 220 && pwm_right < pwm_left);
+    publish(102, 31, VISION_MAP_DRIVE);
+    assert(pwm_left == 190 && pwm_right < pwm_left);
     center_line();
     advance(SAMPLE_MS);
     assert(!pwm_left && !pwm_right && !vision.pending);
-    for (unsigned i = 0; i < 4; ++i) publish((uint8_t)i, -90, VISION_FLAG_LINE_VALID);
+    for (unsigned i = 0; i < 4; ++i) publish((uint8_t)i, -90, VISION_MAP_DRIVE);
     assert(avoidance.phase == AVOID_VERIFY && !completed_bypasses);
     for (unsigned i = 0; i < 110 && !completed_bypasses; ++i) {
-        publish((uint8_t)i, -90, VISION_FLAG_LINE_VALID);
+        publish((uint8_t)i, -90, VISION_MAP_DRIVE);
         assert(vision.mode == VIS_PASSIVE && !vision.pending);
     }
     assert(avoidance.phase == AVOID_FOLLOW && completed_bypasses == 1 && run_state == DRIVING);
-    assert(Control_Status().guide_sources == GUIDE_CAMERA && Control_Status().guide_handoffs == 1);
+    assert(Control_Status().guide_sources == GUIDE_MAP && Control_Status().guide_handoffs == 1);
 
     start_bypass_rescue();
     publish(102, 127, 0);
     assert(!vision.pending && !pwm_left && !pwm_right);
-    publish(103, 31, VISION_FLAG_LINE_VALID);
-    publish(104, 31, VISION_FLAG_LINE_VALID);
+    publish(103, 31, VISION_MAP_DRIVE);
+    publish(104, 31, VISION_MAP_DRIVE);
     advance(250);
     assert(vision.mode == VIS_PASSIVE && !pwm_left && !pwm_right);
     set_gray(CH5_A, (1u << 10) | CH4_B);
-    publish(105, 31, VISION_FLAG_LINE_VALID);
-    publish(106, 31, VISION_FLAG_LINE_VALID);
+    publish(105, 31, VISION_MAP_DRIVE);
+    publish(106, 31, VISION_MAP_DRIVE);
     assert(!vision.pending && !pwm_left && !pwm_right);
 
     start_bypass_rescue();
     set_range(PA6_SONAR_FRONT, PA6_SONAR_ECHO, 145);
+    next_reading(PA6_SONAR_FRONT);
+    assert(run_state == DRIVING && !pwm_left && !pwm_right);
+    set_range(PA6_SONAR_FRONT, PA6_SONAR_ECHO, 80);
     next_reading(PA6_SONAR_FRONT);
     assert(run_state == AVOIDANCE_ERROR && !motor_armed && !pwm_left && !pwm_right);
 
@@ -327,13 +333,13 @@ static void test_bypass_rescue(void)
     assert(!guide.sources && !guide.handoffs && !strcmp(avoidance.rescue_exit, "TIME"));
 
     start_bypass_rescue();
-    for (unsigned i = 0; i < 400 && run_state == DRIVING; ++i)
-        publish((uint8_t)(102 + i), 0, VISION_FLAG_LINE_VALID);
-    assert(simulated_ms - avoidance.phase_ms < 2000); /* distance, before time */
+    for (unsigned i = 0; i < 1700 && run_state == DRIVING; ++i)
+        publish((uint8_t)(102 + i), 0, VISION_MAP_DRIVE);
+    assert(simulated_ms - avoidance.phase_ms < 8000); /* distance, before time */
     assert(run_state == AVOIDANCE_ERROR && avoidance.fault == AVOID_LINE_TIMEOUT);
     assert(!strcmp(avoidance.rescue_exit, "DISTANCE") && !guide.handoffs);
-    publish(11, 0, VISION_FLAG_LINE_VALID);
-    publish(12, 0, VISION_FLAG_LINE_VALID);
+    publish(11, 0, VISION_MAP_DRIVE);
+    publish(12, 0, VISION_MAP_DRIVE);
     assert(!motor_armed && !pwm_left && !pwm_right);
 }
 
@@ -374,36 +380,19 @@ static void start_camera_rescue(void)
     advance(20);
     assert(vision.mode == VIS_PASSIVE && !pwm_left && !pwm_right);
     publish(0, -50, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_STEER && pwm_left == 180 && pwm_right == 250);
+    assert(vision.mode == VIS_PASSIVE && !pwm_left && !pwm_right);
 }
 
 static void test_camera_recovery(void)
 {
     start_camera_rescue();
+    /* Legacy camera, MEM and search frames can never actuate this board. */
     publish(1, 50, VISION_FLAG_LINE_VALID);
-    assert(pwm_left == 250 && pwm_right == 180);
     publish(2, 127, VISION_FLAG_LINE_VALID);
     assert(vision.mode == VIS_PASSIVE && !pwm_left && !pwm_right);
-    publish(3, 0, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_PASSIVE && !pwm_left && !pwm_right);
-    publish(4, 0, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_STEER && pwm_left == 250 && pwm_right == 250);
-    /* The camera's finish flag alone cannot command a stop. */
-    publish(5, -50, VISION_FLAG_LINE_VALID | VISION_FLAG_FINISH_LINE);
-    assert(vision.mode == VIS_STEER && pwm_left == 180 && pwm_right == 250);
     center_line();
-    advance(SAMPLE_MS);
-    assert(recovery_phase == RECOVERY_WAIT && !pwm_left && !pwm_right);
-    advance(SAMPLE_MS);
-    assert(recovery_phase == RECOVERY_IDLE && pwm_left == 280 && pwm_right == 280);
-    assert(guide.handoffs == 1 && !guide.allowed);
-
-    start_camera_rescue();
-    advance(250);
-    assert(vision.mode == VIS_PASSIVE && !pwm_left && !pwm_right);
-    start_camera_rescue();
-    for (unsigned i = 0; i < 55; ++i) publish(0, -50, VISION_FLAG_LINE_VALID);
-    assert(vision.mode == VIS_PASSIVE && !pwm_left && !pwm_right);
+    advance(2*SAMPLE_MS);
+    assert(recovery_phase == RECOVERY_IDLE && !guide.handoffs);
 
     /* Sharp left corner probe + false fin=1 keeps turning into the corner rather than freezing (0,0). */
     start_tracking();
@@ -466,6 +455,12 @@ static void test_finish_line_with_avoidance_guard(void)
     assert(run_state == DRIVING);
     center_line();
     advance(FINISH_ARM_AFTER_MS + FINISH_POST_AVOID_MS);
+    all_black_line();
+    advance(30);
+    assert(run_state == DRIVING && !finish_pending);
+    center_line();
+    advance(23000);
+    assert(long_approach);
     assert(run_state == DRIVING && normal_track_ms >= FINISH_TRACK_HISTORY_MS);
     all_black_line();
     advance(FINISH_CONFIRM_MS);
@@ -537,7 +532,7 @@ static void test_finish_sweep(void)
     advance(LINE_LOSS_CONFIRM_MS + LINE_LOSS_PROBE_MS + 2 * SAMPLE_MS);
     publish(1, 81, VISION_FLAG_LINE_VALID);
     publish(2, 81, VISION_FLAG_LINE_VALID);
-    assert(recovery_phase == RECOVERY_WAIT && vision.mode == VIS_STEER);
+    assert(recovery_phase == RECOVERY_WAIT && vision.mode == VIS_PASSIVE);
     all_black_line();
     advance(SAMPLE_MS);
     assert(vision.mode == VIS_PASSIVE && !pwm_left && !pwm_right);
@@ -581,6 +576,55 @@ static void suggest(uint8_t seq, uint8_t flag, int8_t offset)
     advance(SAMPLE_MS);
 }
 
+static void hold_frame(uint8_t seq)
+{
+    camera.has_received = true;
+    camera.last_rx_ms = simulated_ms;
+    camera.latest = (VisionDecision){.flags=VISION_MAP_WAIT,.seq=seq,.line_offset=127};
+    advance(40);
+}
+
+static void test_map_wait_and_limits(void)
+{
+    reach_rescue();
+    const uint32_t start=avoidance.phase_ms;
+    set_range(PA6_SONAR_FRONT,PA6_SONAR_ECHO,192);
+    next_reading(PA6_SONAR_FRONT);
+    hold_frame(1); hold_frame(1);
+    assert(!avoidance.extended_search && !pwm_left && !pwm_right);
+    hold_frame(2);
+    assert(avoidance.extended_search && vision.reason==GUIDE_WAIT);
+    for (int i=0;i<50;i++) hold_frame((uint8_t)(3+i));
+    assert(avoidance.phase_ms==start && avoidance.phase==AVOID_RESCUE);
+    suggest(53,VISION_MAP_DRIVE,0); suggest(54,VISION_MAP_DRIVE,0);
+    assert(vision.reason==GUIDE_FRONT && !pwm_left && !pwm_right);
+    advance(110);
+    suggest(55,VISION_MAP_TURN,55);
+    assert(!pwm_left && !pwm_right);
+    suggest(56,VISION_MAP_TURN,55);
+    assert(pwm_left==150 && pwm_right==-150 && avoidance.attempts==1);
+    set_range(PA6_SONAR_FRONT,PA6_SONAR_ECHO,160);
+    next_reading(PA6_SONAR_FRONT);
+    assert(!pwm_left && !pwm_right && run_state==DRIVING);
+    set_range(PA6_SONAR_FRONT,PA6_SONAR_CLEAR,4000);
+    advance(400);
+    suggest(57,VISION_MAP_DRIVE,0); suggest(58,VISION_MAP_DRIVE,0);
+    assert(pwm_left>0 && pwm_right>0 && avoidance.phase_ms==start && avoidance.attempts==2);
+    for (int i=0;i<250 && pwm_left;i++) suggest((uint8_t)(59+i),VISION_MAP_DRIVE,0);
+    assert(!pwm_left && !pwm_right && vision.reason==GUIDE_SETTLE && avoidance.rescue_twice>=240);
+    avoidance.rescue_turn=599;
+    count_left+=12;
+    advance(5);
+    assert(!motor_armed && !strcmp(avoidance.rescue_exit,"SCAN_LIMIT"));
+
+    start_camera_rescue();
+    advance(350);
+    hold_frame(1); hold_frame(2); hold_frame(3);
+    assert(avoidance.ordinary_search && avoidance.extended_search && !pwm_left && !pwm_right);
+    advance(10000);
+    assert(!motor_armed && !strcmp(avoidance.rescue_exit,"TIME"));
+}
+
 static void test_navigation_commands(void)
 {
     start_tracking();
@@ -589,7 +633,7 @@ static void test_navigation_commands(void)
     assert(!guide.sources && pwm_left>0 && pwm_right>0);
     start_camera_rescue();
     advance(340);
-    for (uint8_t k=1;k<7;k++) suggest(k,VISION_FLAG_MAP,20);
+    for (uint8_t k=1;k<7;k++) suggest(k,VISION_MAP_DRIVE,20);
     assert(avoidance.phase==AVOID_RESCUE && avoidance.ordinary_search);
     assert(pwm_left>pwm_right && (guide.sources&GUIDE_MAP));
     simulate_motion=true;
@@ -600,35 +644,26 @@ static void test_navigation_commands(void)
     start_tracking();
     reach_rescue();
     suggest(1,VISION_FLAG_MEMORY,-40);
-    suggest(2,VISION_FLAG_MAP,40);
+    suggest(2,VISION_MAP_DRIVE,40);
     assert(!pwm_left && !pwm_right);
-    suggest(3,VISION_FLAG_MAP,40);
+    suggest(3,VISION_MAP_DRIVE,40);
     assert(guide.sources==GUIDE_MAP && pwm_left>pwm_right);
     suggest(4,VISION_FLAG_MEMORY,20);
     suggest(5,VISION_FLAG_MEMORY,20);
-    assert(guide.sources==(GUIDE_MAP|GUIDE_MEMORY));
-    suggest(6,VISION_FLAG_SWEEP,100);
-    suggest(7,VISION_FLAG_SWEEP,100);
-    assert(!pwm_left && !pwm_right); /* too early */
-    advance(700);
-    suggest(8,VISION_FLAG_SWEEP,-100);
-    suggest(9,VISION_FLAG_SWEEP,-100);
+    assert(guide.sources==GUIDE_MAP && !pwm_left && !pwm_right);
+    for (unsigned i=0; i<3; ++i) {
+        const uint8_t retired[] = {VISION_FLAG_SWEEP,VISION_FLAG_SPIN,VISION_FLAG_MAP};
+        suggest(6,retired[i],100);
+        suggest(7,retired[i],100);
+        assert(!pwm_left && !pwm_right);
+    }
+    suggest(8,VISION_MAP_TURN,-30);
+    suggest(9,VISION_MAP_TURN,-30);
     assert(pwm_left==-190 && pwm_right==190);
     advance(150);
-    assert(!pwm_left && !pwm_right && run_state==AVOIDANCE_ERROR);
-    assert(!strcmp(avoidance.rescue_exit,"LINK"));
-
-    reach_rescue();
-    advance(1200);
-    for (unsigned i=0;i<1100 && run_state==DRIVING;i++)
-        suggest((uint8_t)i,VISION_FLAG_SPIN,100);
-    assert(search.spin>=914 && search.spin<925 && run_state==AVOIDANCE_ERROR);
-    assert(!pwm_left && !pwm_right && !strcmp(avoidance.rescue_exit,"SCAN_LIMIT"));
-
-    reach_rescue();
-    advance(1200);
-    suggest(11,VISION_FLAG_SPIN,100);
-    suggest(12,VISION_FLAG_SPIN,100);
+    assert(!pwm_left && !pwm_right && run_state==DRIVING);
+    suggest(10,VISION_MAP_TURN,30);
+    suggest(11,VISION_MAP_TURN,30);
     assert(pwm_left>0 && pwm_right<0);
     center_line();
     advance(SAMPLE_MS);
@@ -637,13 +672,88 @@ static void test_navigation_commands(void)
     assert(guide.handoffs==1 && completed_bypasses==1 && run_state==DRIVING);
 
     reach_rescue();
-    advance(1200);
-    suggest(20,VISION_FLAG_SPIN,100);
-    suggest(21,VISION_FLAG_SPIN,100);
-    set_range(PA6_SONAR_FRONT,PA6_SONAR_ECHO,280);
+    suggest(20,VISION_MAP_TURN,60);
+    suggest(21,VISION_MAP_TURN,60);
+    set_range(PA6_SONAR_FRONT,PA6_SONAR_ECHO,192);
+    next_reading(PA6_SONAR_FRONT);
+    assert(pwm_left>0 && pwm_right<0 && run_state==DRIVING);
+    set_range(PA6_SONAR_FRONT,PA6_SONAR_ECHO,90);
     next_reading(PA6_SONAR_FRONT);
     assert(!pwm_left && !pwm_right && run_state==AVOIDANCE_ERROR);
     assert(!strcmp(avoidance.rescue_exit,"CLEARANCE"));
+
+    reach_rescue();
+    suggest(1,VISION_MAP_TURN,6);
+    suggest(2,VISION_MAP_TURN,6);
+    for (unsigned i=0;i<24 && pwm_left;++i) suggest((uint8_t)(3+i),VISION_MAP_TURN,6);
+    assert(!pwm_left && !pwm_right && search.turned>=24 && search.turned<36);
+    assert(avoidance.rescue_twice>=24);
+
+    /* A provisional stripe before the first MAP packet need not end the window. */
+    reach_rescue();
+    const uint32_t before=avoidance.phase_ms;
+    center_line();advance(35);
+    assert(avoidance.phase==AVOID_VERIFY);
+    set_gray(CH5_A,(1u<<10)|CH4_B);advance(5);
+    assert(avoidance.phase==AVOID_RESCUE && avoidance.retries==1 && avoidance.phase_ms==before);
+    set_gray(0,0);advance(80);
+    suggest(1,VISION_MAP_DRIVE,0);suggest(2,VISION_MAP_DRIVE,0);
+    assert(avoidance.extended_search && pwm_left>0 && pwm_right>0);
+
+    start_bypass_rescue();
+    const uint32_t start=avoidance.phase_ms;
+    for(unsigned i=0;i<3;i++) {
+        center_line();
+        advance(35);
+        assert(avoidance.phase==AVOID_VERIFY);
+        set_gray(CH5_A,(1u<<10)|CH4_B);
+        advance(5);
+        assert(avoidance.phase==AVOID_RESCUE && avoidance.phase_ms==start);
+        assert(avoidance.retries==i+1 && !pwm_left && !pwm_right);
+        set_gray(0,0);
+        advance(80);
+        suggest(7,VISION_MAP_DRIVE,-20);
+        suggest(8,VISION_MAP_DRIVE,-20);
+        assert(pwm_left>0 && pwm_right>0);
+    }
+    center_line();advance(500);
+    assert(guide.handoffs==1 && completed_bypasses==1);
+    start_bypass_rescue();
+    advance(10100);
+    assert(!motor_armed && !strcmp(avoidance.rescue_exit,"TIME"));
+}
+
+static void side_frame(uint8_t seq, uint8_t obstacle)
+{
+    camera.has_received = true;
+    camera.last_rx_ms = simulated_ms;
+    camera.latest = (VisionDecision){.obs_side=obstacle, .flags=VISION_SIDE,
+        .line_offset=VISION_UART_OFFSET_INVALID, .seq=seq};
+    advance(40);
+}
+
+static void test_visual_side(void)
+{
+    for (uint8_t side=1;side<=2;++side) {
+        start_tracking();
+        side_frame(1,side);
+        side_frame(2,side);
+        assert(avoidance.phase==AVOID_FOLLOW && !guide.sources);
+        detect_front_obstacle();
+        advance(10);
+        for (uint8_t seq=3;seq<=7 && avoidance.phase==AVOID_CHECK;seq++) side_frame(seq,side);
+        assert(avoidance.phase==AVOID_TURN_OUT && avoidance.visual_used);
+        assert(avoidance.side==(side==1?1:-1) && !guide.sources);
+    }
+    start_tracking();
+    detect_front_obstacle();advance(10);
+    for(int i=0;i<5;i++)side_frame(1,VISION_OBS_LEFT);
+    assert(avoidance.phase==AVOID_SCAN && !avoidance.visual_used);
+    start_tracking();
+    detect_front_obstacle();advance(10);
+    set_range(PA6_SONAR_RIGHT,PA6_SONAR_ECHO,120);
+    for(uint8_t i=0;i<7;i++)side_frame(i,VISION_OBS_LEFT);
+    assert(!pwm_left && !pwm_right && avoidance.phase==AVOID_CHECK);
 }
 
 static void test_check_cancel_preserves_nonzero_probe_pwm(void)
@@ -666,13 +776,82 @@ static void test_check_cancel_preserves_nonzero_probe_pwm(void)
     assert(pwm_left == 250 && pwm_right == 250);
 }
 
+static void test_stable_profile(void)
+{
+    start_tracking();
+    for (unsigned i = 0; i <= COURSE_BYPASSES; ++i) {
+        completed_bypasses = (uint8_t)i;
+        center_line();
+        advance(50);
+        assert(pwm_left == 280 && pwm_right == 280);
+        assert(config.kp == 0.20f && config.kd == 0.002f);
+        assert(config.curve_min_base_percent == 20 && config.max_percent == 34);
+    }
+    completed_bypasses = 2;
+    set_range(PA6_SONAR_FRONT, PA6_SONAR_ECHO, 450);
+    next_reading(PA6_SONAR_FRONT);
+    set_gray(1u << 15, 0);
+    advance(35);
+    assert(corner.direction == CORNER_RIGHT && pwm_left == 220 && !pwm_right);
+
+    /* 19:51:46: second handoff, then edge after only 59 mm. */
+    enter_rejoin();
+    completed_bypasses = 1;
+    center_line();
+    for (int i=0; i<300 && avoidance.phase!=AVOID_FOLLOW; ++i) advance(SAMPLE_MS);
+    assert(completed_bypasses==2);
+    set_gray(1u<<15,0);
+    advance(160);
+    assert(corner.direction==CORNER_RIGHT && pwm_left==220 && !pwm_right);
+}
+
+static void test_repeated_loss(void)
+{
+    start_tracking();
+    completed_bypasses = 2;
+    advance(16000);
+    for (int i=0; i<2; ++i) {
+        set_gray(0,0);
+        advance(450);
+        assert(recovery_phase==RECOVERY_PROBE && !guide.allowed);
+        center_line();
+        advance(200);
+    }
+    set_gray(0,0);
+    advance(320);
+    assert(recovery_phase==RECOVERY_WAIT && guide.allowed && !pwm_left && !pwm_right);
+    center_line();
+    advance(2*SAMPLE_MS);
+    all_black_line();
+    advance(30);
+    assert(run_state==DRIVING && !finish_pending && !guide.allowed);
+    center_line();
+    advance(600);
+    set_gray(0,0);
+    advance(2000);
+    assert(recovery_phase==RECOVERY_PROBE && !guide.allowed);
+    advance(1100);
+    assert(recovery_phase==RECOVERY_WAIT && guide.allowed);
+
+    start_tracking();
+    completed_bypasses=2;
+    advance(16400);
+    all_black_line();
+    advance(30);
+    assert(run_state==DRIVING && !finish_pending);
+}
+
 int main(void)
 {
+    test_map_wait_and_limits();
+    test_stable_profile();
+    test_repeated_loss();
     test_check_cancel_preserves_nonzero_probe_pwm();
     test_finish_two_bypasses();
+    test_visual_side();
     test_navigation_commands();
     test_camera_recovery();
-    puts("PASS camera directions, invalid/timeout/replay, gray handover, sonar priority and timeout");
+    puts("PASS MAP drive/turn/retry, retired frames rejected, visual side and sonar fallback");
     test_track_and_corner();
     test_disappearing_obstacle();
     test_sonar_fault_preempts_line_motion();

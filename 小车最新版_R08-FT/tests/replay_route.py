@@ -28,7 +28,7 @@ def replay(folder,calibration=None):
         raise ValueError('missing navigation packets')
     nav=Navigator('observe',calibration)
     tracker=VisionTracker()
-    seen=original=tracked=hidden=bad=idx=0
+    seen=original=tracked=uncertain=bad=idx=history=0
     frames=[]
     video,=folder.glob('*.mjpg')
     with video.open('rb') as movie:
@@ -53,7 +53,8 @@ def replay(folder,calibration=None):
             original+=r.get('valid',0)
             tracked+=int(d.line_valid)
             seen+=1
-            hidden+=int(not new['localized'])
+            uncertain+=int(not new['localized'])
+            history+=int(bool(nav.history))
             if new['localized']:
                 x,y=new['pose'][:2]
                 bad+=int(not (0<=x<=6200 and 0<=y<=2000))
@@ -63,7 +64,7 @@ def replay(folder,calibration=None):
     print('Packets, images, valid before / after:',len(samples),seen,original,tracked)
     print('Obstacle estimates (section, side, station, votes):',
           [(o['section'],o['side'],o['station'],o['votes']) for o in nav.obstacles])
-    print('Relocks, hidden, visible outside mat:',nav.relocks,hidden,bad)
+    print('Relocks, non-FIX, frames with trail, FIX outside mat:',nav.relocks,uncertain,history,bad)
     print('Bar candidates near end (frame, visible, station, axle, distance to end mm):',frames)
 
 

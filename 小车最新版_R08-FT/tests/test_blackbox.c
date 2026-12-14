@@ -116,10 +116,16 @@ int main(void)
     s.state = AVOIDANCE_ERROR;
     a.phase = AVOID_STOPPED;
     a.rescue_exit = "TIME";
+    a.rescue_start = 17560;
+    a.rescue_twice = 420;
+    a.rescue_turn = 160;
+    a.attempts = 3;
+    a.retries = 2;
     a.fault = AVOID_LINE_TIMEOUT;
     Blackbox_Update(19560, &s);
     Blackbox_Dump();
     assert(strstr(log_text, " CHECK_WHY=APPROACH"));
     assert(strstr(log_text, " LAST_GUIDE=INVALID RESCUE_EXIT=TIME"));
+    assert(strstr(log_text,"BB MAP_START=17560 MM=210 TURN_MM=160 ATTEMPTS=3 RETRIES=2 EXIT=TIME"));
     return 0;
 }

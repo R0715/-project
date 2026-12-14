@@ -13,7 +13,7 @@ void Telemetry_Init(void)
     if (PA6_ENCODER_LEFT_COUNTS == 0u || PA6_ENCODER_RIGHT_COUNTS == 0u) {
         DebugUart_Write("SONAR CHECK | MOTOR DISARMED\r\n");
     } else {
-        DebugUart_Write("SONAR AVOIDANCE | " PINOUT_TAG " | NAV2 | ARC2\r\n");
+        DebugUart_Write("SONAR AVOIDANCE | " PINOUT_TAG " | NAV2 | MAP3.1\r\n");
     }
 #endif
     DebugUart_Write(PINOUT_TAG " CORNER LINE | CH1 LEFT" SAMPLE_BANNER LOSS_BANNER PROBE_BANNER WAIT_BANNER "\r\n");
@@ -28,13 +28,8 @@ _Static_assert(sizeof phase_names / sizeof phase_names[0] == AVOID_RESCUE + 1, "
 
 static const char *guide_name(unsigned source)
 {
-    switch (source) {
-    case GUIDE_MEMORY: return "MEM";
-    case GUIDE_MAP: return "MAP";
-    case GUIDE_SWEEP: return "SWEEP";
-    case GUIDE_SPIN: return "SPIN";
-    default: return "LIVE";
-    }
+    (void)source;
+    return "MAP";
 }
 
 /* 25 Hz, checksummed, raw encoder counts, L/F/R in mm (0 unknown, 65535 clear). */
@@ -90,9 +85,9 @@ static void report_drive(uint32_t now, const ControlStatus *s)
 static void report_guide(const ControlStatus *s, bool handoff)
 {
     static const char *const reasons[] = {
-        "IDLE", "STALE", "INVALID", "CONFIRM", "DRIVING", "GRAY", "BLOCKED"
+        "IDLE", "STALE", "INVALID", "CONFIRM", "DRIVING", "GRAY", "BLOCKED", "WAIT", "FRONT", "LEFT", "RIGHT", "SETTLE"
     };
-    _Static_assert(sizeof reasons / sizeof reasons[0] == GUIDE_BLOCKED + 1, "guide reasons");
+    _Static_assert(sizeof reasons / sizeof reasons[0] == GUIDE_SETTLE + 1, "guide reasons");
     DebugUart_Write("GUIDE=");
     DebugUart_Write(handoff ? "HANDOFF" : s->state != DRIVING ? "STOP" :
                     s->guide_active ? guide_name(s->guide_active) :
@@ -269,6 +264,28 @@ void Telemetry_Update(uint32_t now, const ControlStatus *status)
         report_nav(now, status);
         last_nav_ms = now;
     }
+    static uint32_t last_budget_ms;
+    const ObstacleAvoidance *budget = status->avoid;
+    static bool measuring, extended;
+    const bool metered = status->state == DRIVING && (phase == AVOID_RESCUE ||
+        (phase == AVOID_VERIFY && budget->check.search == AVOID_RESCUE));
+    if ((measuring && !metered) || (metered && (previous_phase != phase ||
+        now-last_budget_ms >= 100u || extended != budget->extended_search))) {
+        if (metered) extended = budget->extended_search;
+        last_budget_ms = now;
+        DebugUart_Write("BUDGET ");
+        DebugUart_Number((int32_t)(now-budget->rescue_start));
+        DebugUart_PutChar(' ');
+        DebugUart_Number(budget->rescue_twice/2);
+        DebugUart_PutChar(' ');
+        DebugUart_Number(budget->rescue_turn);
+        DebugUart_PutChar(' ');
+        DebugUart_Number(budget->attempts);
+        DebugUart_PutChar(' ');
+        DebugUart_Number(extended);
+        DebugUart_Write("\r\n");
+    }
+    measuring = metered;
     static uint8_t last_source, last_handoffs;
     static bool last_allowed;
     static GuideReason last_reason;
@@ -331,6 +348,7 @@ void Telemetry_Update(uint32_t now, const ControlStatus *status)
         if (phase == AVOID_TURN_OUT) {
             DebugUart_Write(" SD=");
             DebugUart_Number(a->side);
+            DebugUart_Write(a->visual_used ? (previous_phase == AVOID_SCAN ? " BY=RECHECK" : " BY=VISION") : previous_phase == AVOID_SCAN ? " BY=SCAN" : " BY=SONAR");
             if (previous_phase == AVOID_SCAN) {
                 DebugUart_Write(" LF/RF=");
                 DebugUart_Number(a->scan_left_front_mm);
@@ -366,6 +384,10 @@ void Telemetry_Update(uint32_t now, const ControlStatus *status)
             const RejoinCheck *c = &a->check;
             DebugUart_Write("VERIFY_EXIT=");
             DebugUart_Write(c->verify_exit ? c->verify_exit : "RESET");
+            if (phase == AVOID_RESCUE && a->retries) {
+                DebugUart_Write(" RETRY=");
+                DebugUart_Number(a->retries);
+            }
             DebugUart_Write(c->correcting ? " EXT=1" : " EXT=0");
             DebugUart_Write(c->turned ? " BEND=1" : " BEND=0");
             DebugUart_Write(" LR_MM=");

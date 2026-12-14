@@ -1,5 +1,7 @@
 """Feed simulated firmware UART output through the same dashboard and log reader as the car."""
 import json
+import math
+import numpy as np
 from pathlib import Path
 import subprocess
 import sys
@@ -11,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "rdk"))
 from mjpeg_server import MjpegStreamServer
 from analyze_rescue import analyze
-from navigation import Nav, Navigator
+from navigation import Nav, Navigator, arrow
+from uart_proto import VisionUartSender, MAP_TURN, MAP_DRIVE
 
 
 class DashboardTest(unittest.TestCase):
@@ -31,13 +34,36 @@ class DashboardTest(unittest.TestCase):
 #undef main
 int main(int argc, char **argv) {
     assert(argc == 2);
+    if (!strcmp(argv[1], "loop")) {
+        reach_rescue();
+        for (unsigned i=0; i<200; ++i) {
+            ControlStatus snap=Control_Status();
+            print_trace=true;
+            report_nav(simulated_ms,&snap);
+            fflush(stdout);
+            print_trace=false;
+            if (snap.guide_handoffs || snap.state!=DRIVING) break;
+            unsigned char b[9];
+            assert(fread(b,1,sizeof b,stdin)==sizeof b);
+            assert(b[0]==0xaa && b[1]==0x55 && (b[2]^b[3]^b[4]^b[5]^b[6])==b[7]);
+            camera.latest=(VisionDecision){.speed_hint=b[2],.obs_side=b[3],
+                .line_offset=(int8_t)b[4],.flags=b[5],.seq=b[6]};
+            camera.last_rx_ms=simulated_ms;
+            camera.has_received=true;
+            if (b[8]==1) center_line();
+            if (b[8]==2) set_gray(CH5_A,(1u<<10)|CH4_B);
+            if (!b[8]) set_gray(0,0);
+            advance(40);
+        }
+        return 0;
+    }
     print_trace = true;
     reach_rescue();
     if (!strcmp(argv[1], "timeout")) {
         advance(4100);
     } else {
         if (strcmp(argv[1], "gray")) {
-            for (unsigned i = 100; i < 130; ++i) publish((uint8_t)i, -31, VISION_FLAG_LINE_VALID);
+            for (unsigned i = 100; i < 130; ++i) publish((uint8_t)i, -31, VISION_MAP_DRIVE);
         }
         center_line();
         advance(30);
@@ -70,17 +96,70 @@ int main(int argc, char **argv) {
         episode, = analyze(rows)
         return snapshots, json.loads(dash.get_telemetry_json())["stm32"], episode
 
+    def test_map_round_trip(self):
+        # Replay a large heading error (233430) at the start of a simulated
+        # rescue. Feed real PWM-derived encoder changes to the Python planner.
+        nav=Navigator('live')
+        sender=VisionUartSender('none')
+        actions=set()
+        stage=0
+        forward=0
+        with subprocess.Popen([str(self.trace),'loop'],stdin=subprocess.PIPE,stdout=subprocess.PIPE) as car:
+            with patch('navigation.time.monotonic') as clock:
+                for data in car.stdout:
+                    line=data.decode().strip()
+                    sample=Nav.parse(line)
+                    self.assertIsNotNone(sample,line)
+                    now=sample.ms/1000
+                    clock.return_value=now
+                    nav.on_report(sender,line)
+                    if not nav.anchored:
+                        nav.anchored=True
+                        nav.pose=np.array([4744.8,463.9,math.radians(-59.3)])
+                        nav.raw=nav.pose.copy()
+                        nav.seen,nav.progress,nav.station,nav.error=14,143,1430.,281.
+                        rear=nav.pose.copy()
+                        rear[:2]-=180*arrow(rear[2])
+                        nav.clear.clear()
+                        nav.clear.append((now-.5,rear))
+                    if sample.hands:
+                        break
+                    tx=nav.last_tx[0]
+                    if sample.active:
+                        self.assertEqual(sample.active,4)
+                        if sample.pwm_l*sample.pwm_r<0:
+                            actions.add(MAP_TURN)
+                        elif sample.pwm_l+sample.pwm_r>0:
+                            actions.add(MAP_DRIVE)
+                            forward+=1
+                    if stage==0 and forward>=3:
+                        stage=1
+                    elif stage==1 and sample.phase==10:
+                        stage=2
+                        forward=0
+                    elif stage==2:
+                        self.assertEqual(sample.phase,11)
+                        stage=3
+                    elif stage==3 and forward>=3:
+                        stage=4
+                    gray=1 if stage in (1,4) else 2 if stage==2 else 0
+                    car.stdin.write(tx+bytes([gray]))
+                    car.stdin.flush()
+            self.assertEqual(car.wait(timeout=3),0)
+        self.assertEqual(actions,{MAP_DRIVE,MAP_TURN})
+        self.assertEqual((stage,sample.phase,sample.hands),(4,0,1),nav.block_reason)
+
     def test_visual_handoff(self):
         samples, end, e = self.play("live")
-        self.assertTrue(any(s["owner"] == "LIVE" and s["pwm"] == "18% / 22%" for s in samples))
-        self.assertTrue(e.returned and e.pwm_sources == {"LIVE"})
-        self.assertEqual((end["used"], end["handoffs"], end["result"]), (1, 1, "HANDOFF"))
+        self.assertTrue(any(s["owner"] == "MAP" and s["pwm"] == "15% / 19%" for s in samples))
+        self.assertTrue(e.returned and e.pwm_sources == {"MAP"})
+        self.assertEqual((end["used"], end["handoffs"], end["result"]), (4, 1, "HANDOFF"))
         self.assertEqual((end["verify"], end["gray"]), ("OK", "00011000"))
         self.assertIn(end["trigger"], ("BLOCK_F", "NEAR_F"))
 
     def test_passive_gray_no_credit(self):
         samples, end, e = self.play("gray")
-        self.assertFalse(any(s["owner"] == "LIVE" for s in samples))
+        self.assertFalse(any(s["owner"] == "MAP" for s in samples))
         self.assertFalse(e.guided_at)
         self.assertEqual((end["used"], end["handoffs"], end["result"]), (0, 0, "LOCAL"))
 
@@ -102,9 +181,9 @@ int main(int argc, char **argv) {
     def test_failed_after_guide(self):
         _, end, e = self.play("split")
         self.assertTrue(e.guided_at and not e.returned)
-        self.assertEqual((end["used"], end["handoffs"], end["verify"]), (1, 0, "SPLIT"))
-        self.assertEqual(end["result"], "VERIFY")
-        self.assertEqual(e.result, "RESCUE_EXIT=VERIFY")
+        self.assertEqual((end["used"], end["handoffs"], end["verify"]), (4, 0, "SPLIT"))
+        self.assertIn(end["result"], ("RETRY", "ACTIVE"))
+        self.assertFalse(e.result)
 
     def test_stale_and_reboot(self):
         dash = MjpegStreamServer()

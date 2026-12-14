@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 from urllib.request import urlopen, Request
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 import cv2
@@ -14,14 +14,14 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'rdk'))
 from navigation import Navigator, Nav, COURSE, LINE, tangent, arrow
-from uart_proto import VisionDecision, pack_vision_frame, unpack_vision_frame, MAP, SPIN, SWEEP, MEMORY
+from uart_proto import VisionDecision, pack_vision_frame, unpack_vision_frame, MAP, SPIN, SWEEP, MEMORY, MAP_TURN, MAP_DRIVE, SIDE
 from run_archive import RunArchive
 from mjpeg_server import MjpegStreamServer
 from analyze_rescue import analyze
 
 
-def report(t,l=0,r=0,mask=0,phase=0,allowed=0,active=0,dist=900,hands=0):
-    values = [t,l,r,mask,phase,0,allowed,active,0,0,active,hands,0,dist,dist,dist]
+def report(t,l=0,r=0,mask=0,phase=0,allowed=0,active=0,dist=900,hands=0,pwm=0):
+    values = [t,l,r,mask,phase,0,allowed,active,pwm,pwm,active,hands,0,dist,dist,dist]
     check = 2
     for v in values:
         u = v & 0xffffffff
@@ -113,7 +113,7 @@ class Navigation(unittest.TestCase):
         change('observe',token,409)
         n.receive(report(41,phase=11,allowed=1))
         self.assertTrue(n.transmit(sender,self.line,n.epoch)[1])
-        self.assertTrue(sender.send.call_args.args[0].line_valid)
+        self.assertFalse(sender.send.call_args.args[0].line_valid)
         n.receive('STOP FINISH')
         self.assertFalse(n.fault_stop)
         self.assertTrue(n.accept_log('STOP FINISH'))
@@ -168,7 +168,8 @@ class Navigation(unittest.TestCase):
         self.assertGreater(self.nav.progress,15)
         self.assertTrue(self.nav.snapshot(trace=True)['trail'])
         self.nav.receive('NAV2 0 broken')
-        self.assertFalse(self.nav.anchored)
+        self.assertTrue(self.nav.anchored)
+        self.assertFalse(self.nav.fixed())
         self.nav.receive('WAIT ALL_BLACK G=00000000')
         self.assertFalse(self.nav.started)
         self.assertFalse(self.nav.snapshot(trace=True)['trail'])
@@ -177,44 +178,160 @@ class Navigation(unittest.TestCase):
         self.assertTrue(Nav.parse(report(3,-414,32)))
         self.assertGreater(COURSE['length'],7000)
 
-    def test_memory_map_sweep_spin_and_disconnect(self):
+    def test_map_only_even_after_camera_disconnect(self):
         self.begin()
-        sources = [self.rescue(k).source for k in range(59)]
-        for source in (MEMORY,MAP,SWEEP,SPIN):
-            self.assertIn(source,sources)
-            d=VisionDecision(speed_hint=19,line_offset=100,source=source)
+        for k in range(80):
+            if k==12: self.nav.camera_lost()
+            cmd=self.rescue(k)
+            self.assertEqual(cmd.source, MAP_DRIVE)
+        self.assertEqual(set(self.nav.strategy),{'map'})
+        for source in (MAP_DRIVE, MAP_TURN, SIDE, MEMORY, MAP, SWEEP, SPIN):
+            d=VisionDecision(speed_hint=19,line_offset=50,source=source)
             self.assertEqual(unpack_vision_frame(pack_vision_frame(d,3)),(d,3))
-        self.nav.camera_lost()
-        self.assertFalse(self.nav.camera or self.nav.gray)
-        self.assertFalse(self.rescue(59).source)
-        self.assertFalse(self.nav.decide(self.line,self.pts,now=3.77).line_valid)
 
     def test_disable_and_frozen_video(self):
-        self.nav.disabled = {'memory','map','sweep','spin'}
         self.begin()
-        self.assertFalse(any(self.rescue(k).source for k in range(55)))
-        self.assertIsNone(self.nav.scan_start)
-        self.assertEqual(self.nav.snapshot(3.56)['source'],'HOLD')
-        for k in range(55,57):
-            t = 1.4+k*.04
-            self.nav.receive(report(1400+k*40,1957,1972,0,11,1),t)
-            cmd = self.nav.decide(self.line,self.pts,now=t)
-        self.assertTrue(cmd.line_valid)
-        self.nav.decide(self.line,self.pts,healthy=False,now=t+.01)
-        self.assertFalse(self.nav.decide(self.line,self.pts,now=t+.02).line_valid)
-        self.assertTrue(self.nav.blocked_window)
+        self.nav.disabled={'map'}
+        self.assertFalse(self.rescue(0).source)
+        self.assertFalse(self.nav.decide(self.line,self.pts,now=1.4).line_valid)
+        self.nav.disabled.clear()
+        self.assertTrue(self.nav.decide(self.blank,[],healthy=False,now=1.4).source)
+        self.assertFalse(self.nav.command(1.61).source)
+        self.assertTrue(self.rescue(1).source)
 
-    def test_wrong_heading_during_search(self):
+    def rear_path(self,now):
+        n=self.nav
+        p=n.pose.copy()
+        p[:2]-=180*arrow(p[2])
+        n.clear.clear()
+        n.clear.append((now-.45,p))
+
+    def test_map_lease_and_wait(self):
+        from uart_proto import MAP_WAIT
         self.begin()
-        for k in range(26):
-            cmd = self.rescue(k)
-        self.assertEqual(cmd.source,SWEEP)
-        self.nav.pose[2] += np.pi
-        for k in range(26,32):
-            t = 1.4+k*.04
-            self.nav.receive(report(1400+k*40,1957,1972,0,11,1),t)
-            self.assertFalse(self.nav.decide(self.line,self.pts,now=t).line_valid)
-        self.assertEqual(self.nav.candidate,'UNMATCHED')
+        n=self.nav
+        sender=Mock()
+        sender.send.return_value=bytes(8)
+        cmd=self.rescue(0,dist=170)
+        with patch('navigation.time.monotonic',return_value=1.4):
+            n.transmit(sender,cmd,n.epoch)
+            wait=sender.send.call_args.args[0]
+            self.assertEqual((wait.source,wait.speed_hint,wait.line_offset),(MAP_WAIT,0,127))
+            self.assertEqual(unpack_vision_frame(pack_vision_frame(wait,1)),(wait,1))
+            n.mode='observe'
+            n.transmit(sender,cmd,n.epoch)
+            self.assertEqual(sender.send.call_count,1)
+        n.receive('BUDGET 2500 120 147 3 1',1.41)
+        s=n.snapshot(1.42)
+        self.assertEqual(s['budget'],dict(ms=7500,mm=580,deg=176.6,attempts=3,extended=True))
+        self.assertEqual((s['actual'],s['stage']),('BRAKE','WAIT'))
+        json.dumps(s,allow_nan=False)
+
+    def test_degraded_navigation_and_limits(self):
+        self.begin()
+        n=self.nav
+        self.assertEqual(self.rescue(0).speed_hint,19)
+        n.error=210
+        self.assertEqual(self.rescue(1).speed_hint,16)
+        n.error=320
+        self.assertEqual(self.rescue(2).speed_hint,14)
+        self.assertEqual(n.confidence,'LOW')
+        n.weak_travel=66
+        self.assertFalse(self.rescue(3).source)
+        self.assertEqual(n.block_reason,'PROBE_LIMIT')
+        n.weak_travel=0
+        n.error=430
+        n.raw[2]+=.8
+        n.pose[2]+=.8
+        self.rear_path(1.56)
+        d=self.rescue(4)
+        self.assertEqual((d.source,d.speed_hint),(MAP_TURN,13))
+        self.assertLessEqual(abs(d.line_offset),7)
+        n.blind_turn=28.
+        self.assertFalse(self.rescue(5).source)
+        n.blind_turn=0.
+        n.camera_lost()
+        self.assertFalse(n.command(1.6).source)
+        n.error=310
+        n.trusted=None
+        self.assertFalse(self.rescue(6).source)
+
+    def test_dynamic_clearance_and_replan(self):
+        from dataclasses import replace
+        self.begin()
+        n=self.nav
+        n.pose[2]+=1.9
+        self.rear_path(1.36)
+        self.assertEqual(self.rescue(0).source,MAP_TURN)
+        n.nav=replace(n.nav,front=192,right=205)
+        d=n.command(1.4)
+        self.assertEqual((d.source,d.speed_hint),(MAP_TURN,15))
+        self.assertTrue(n.motion['turn_l'])
+        self.assertFalse(n.motion['turn_r'] or n.motion['forward'])
+        n.nav=replace(n.nav,left=170)
+        self.assertFalse(n.command(1.4).source)
+        self.assertEqual(n.block_reason,'RANGE_WAIT')
+        n.nav=replace(n.nav,front=900,left=900,right=900)
+        self.assertEqual(n.command(1.4).source,MAP_TURN)
+        k=n.goal
+        n.excluded[k]=1.8
+        self.assertEqual(n.command(1.4).source,MAP_TURN)
+        self.assertNotEqual(n.goal,k)
+        n.receive(report(1440,1957,1972,phase=8),1.44)
+        self.assertFalse(n.command(1.44).source)
+        self.assertEqual(n.stage,'PREPARE')
+
+    def test_stationary_relocalization(self):
+        self.begin()
+        n=self.nav
+        n.relock_pending=True
+        n.error=175.
+        n.seen=0
+        for i in range(9):
+            t=1.4+i*.04
+            n.receive(report(1400+40*i,1957,1972,phase=11,allowed=1),t)
+            n.streak=i+1
+            n._camera_fit([(0,75),(25,155)],[],t)
+            if i<7:
+                self.assertFalse(n.command(t).source)
+        self.assertFalse(n.relock_pending)
+        self.assertEqual(n.command(t).source,MAP_DRIVE)
+        self.assertEqual(n.confidence,'MEDIUM')
+
+    def test_current_pin_needs_live_camera_and_echo(self):
+        from dataclasses import replace
+        self.begin()
+        n=self.nav
+        n.nav=replace(n.nav,phase=1,front=160)
+        pos=n.pose[:2]+190*arrow(n.pose[2])
+        j=n.progress+20
+        n.marker=dict(x=pos[0],y=pos[1],confirmed=True,side='R',station=j,offset=54)
+        n.approach.extend([(.78,j,44.),(1.26,j,32.)])
+        self.assertEqual(n.command(1.36).obs_side,2)
+        self.assertEqual(n.side_basis,'CURRENT_PIN')
+        n.nav=replace(n.nav,front=65535)
+        self.assertFalse(n.command(1.36).source)
+        n.nav=replace(n.nav,front=160)
+        n.approach.append((1.35,j,-36.))
+        self.assertFalse(n.command(1.36).source)
+        n.camera_lost()
+        self.assertFalse(n.command(1.36).source)
+
+    def test_directed_turn_brake_and_go(self):
+        self.begin()
+        self.nav.pose[2]+=1.9
+        self.assertFalse(self.nav._pivot_clear(1.36))
+        self.rear_path(1.36)
+        d=self.rescue(0)
+        self.assertEqual(d.source,MAP_TURN)
+        self.assertLess(d.line_offset,0)
+        self.nav.pose[2]+=np.deg2rad(2*d.line_offset)
+        self.assertFalse(self.rescue(1).source)
+        self.assertEqual(self.nav.block_reason,'SETTLE')
+        self.assertFalse(self.rescue(2).source)
+        self.assertEqual(self.rescue(5).source,MAP_DRIVE)
+        self.nav.relock_pending=True
+        self.assertFalse(self.rescue(6).source)
 
     def test_record_limit_and_no_camera(self):
         rec = RunArchive(self.root/'runs',8)
@@ -234,7 +351,7 @@ class Navigation(unittest.TestCase):
         self.nav.mode='observe'
         self.begin()
         self.assertFalse(any(self.rescue(k).source for k in range(60)))
-        self.assertEqual(self.nav.proposal,'SPIN')
+        self.assertEqual(self.nav.block_reason,'OBSERVE')
         self.nav.mode='full'
         self.assertFalse(self.rescue(60,dist=180).source)
         self.assertFalse(self.rescue(61,dt=.3).source)
@@ -382,108 +499,151 @@ class Navigation(unittest.TestCase):
             with self.assertRaises(HTTPError):
                 fetch(route)
 
-    def test_visual_mode_policy_and_calligraphy_preservation(self):
-        # 1) Live mode with verified calibration runs full MEM -> MAP -> SWEEP -> SPIN chain.
-        nav = Navigator('live', self.cal)
-        nav.receive(report(0, mask=255), 0.)
-        for k in range(1, 35):
-            nav.receive(report(k*40, round(k*10*869/151), round(k*10*876/151), 24), k*.04)
-            nav.decide(self.line, self.pts, now=k*.04)
-        # Calligraphy text (ambiguous=True, hard_ambiguous=False) rejects LIVE but preserves memory & allows MAP/SWEEP/SPIN.
-        sources = set()
-        for k in range(60):
-            now = 1.4 + k * .04
-            nav.receive(report(1400+k*40, 1957, 1972, 0, 11, 1, dist=900), now)
-            cmd = nav.decide(self.blank, [], ambiguous=True, hard_ambiguous=False, now=now)
-            if cmd.source:
-                sources.add(cmd.source)
-        for s in (MEMORY, MAP, SWEEP, SPIN):
-            self.assertIn(s, sources)
-        # Real finish line or center obstacle (hard_ambiguous=True) stops & clears memory.
-        now = 4.0
-        nav.receive(report(4000, 1957, 1972, 0, 11, 1, dist=900), now)
-        cmd = nav.decide(self.blank, [], ambiguous=True, hard_ambiguous=True, now=now)
-        self.assertFalse(cmd.source or cmd.line_valid)
-        self.assertEqual(nav.snapshot(now)['block_reason'], 'AMBIG')
-
-    def test_unverified_calibration_gating_in_visual_mode(self):
-        # Unverified mat calibration keeps visualization projected, allows gray MEM & LIVE, blocks MAP/SWEEP/SPIN.
-        raw_cfg = json.loads(self.cal.read_text())
-        raw_cfg['verified_on_mat'] = False
-        unverified = self.root / 'unverified.json'
-        unverified.write_text(json.dumps(raw_cfg))
-        nav = Navigator('observe', unverified)
-        nav.web_modes = True
-        self.assertTrue(nav.projected)
-        self.assertFalse(nav.geo.calibrated)
-        nav.receive('WAIT ALL_BLACK G=00000000 ST=LOST')
-        token = nav.switch_status()['token']
-        self.assertTrue(nav.switch_mode('live', token, recording=False))
-        self.assertTrue(nav.projected)
-        nav.receive(report(0, mask=255), 0.)
-        for k in range(1, 20):
-            nav.receive(report(k*40, round(k*10*869/151), round(k*10*876/151), 24), k*.04)
-            nav.decide(self.line, self.pts, now=k*.04)
-        now = .84
-        nav.receive(report(840, round(19*10*869/151), round(19*10*876/151), 0, 11, 1, dist=900), now)
-        cmd = nav.decide(self.blank, [], now=now)
-        self.assertEqual(cmd.source, MEMORY)
-        snap = nav.snapshot(now)
-        self.assertEqual(snap['strategy']['map']['reason'], 'UNCALIBRATED')
-        self.assertEqual(snap['strategy']['sweep']['reason'], 'UNCALIBRATED')
-        self.assertEqual(snap['strategy']['spin']['reason'], 'UNCALIBRATED')
-
-    def test_rescue_ribbon_guides_far_track_under_calligraphy(self):
-        nav = Navigator('live', self.cal)
-        nav.receive(report(0, mask=255), 0.)
-        for k in range(1, 35):
-            nav.receive(report(k*40, round(k*10*869/151), round(k*10*876/151), 24), k*.04)
-            nav.decide(self.line, self.pts, now=k*.04)
-        far_ribbon = [(305 - 12 * i, 107 - 3 * i) for i in range(14)]
-        # Never fires before STM32 authorizes RESCUE (allowed=0).
-        nav.receive(report(1400, 1957, 1972, 0, 11, 0, dist=900), 1.40)
-        self.assertFalse(nav.decide(self.blank, far_ribbon, ambiguous=True, hard_ambiguous=False, now=1.40).line_valid)
-        nav.error = 281.
-        nav.pose[1] = 459.
-        # 3 consecutive consistent frames under allowed=1 promote RESCUE_RIBBON LIVE steering.
-        cmds = []
-        for k in range(3):
-            now = 1.44 + k * .04
-            nav.receive(report(1440+k*40, 1957, 1972, 0, 11, 1, dist=472), now)
-            cmds.append(nav.decide(self.blank, far_ribbon, ambiguous=True, hard_ambiguous=False, now=now))
-        self.assertFalse(cmds[0].line_valid or cmds[1].line_valid)
-        self.assertTrue(cmds[2].line_valid)
-        self.assertGreater(cmds[2].line_offset, 40)
-        snap = nav.snapshot(1.52)
-        self.assertEqual(snap['proposal'], 'LIVE')
-        self.assertEqual(snap['strategy']['live']['reason'], 'RESCUE_RIBBON')
-        # Hard conflict still blocks immediately.
-        nav.receive(report(1560, 1957, 1972, 0, 11, 1, dist=472), 1.56)
-        self.assertFalse(nav.decide(self.blank, far_ribbon, ambiguous=True, hard_ambiguous=True, now=1.56).line_valid)
-
-    def test_sweep_and_spin_unlock_when_error_exceeds_260(self):
+    def test_nav_420_and_breaks(self):
+        self.assertTrue(Nav.parse(report(40,pwm=420)))
+        self.assertIsNone(Nav.parse(report(40,pwm=421)))
         self.begin()
-        self.nav.error = 281.
-        sources = {self.rescue(k).source for k in range(59)}
-        for s in (MAP, SWEEP, SPIN):
-            self.assertIn(s, sources)
-        # Relock-pending + cleared history + large error must NOT block ultrasonic-clear SWEEP/SPIN.
-        self.nav = Navigator('full', self.cal)
+        n=self.nav
+        n.receive('NAV2 invalid',1.37)
+        n.receive(report(1440,2020,2040,24,pwm=420),1.44)
+        self.assertFalse(n.fixed())
+        n.receive(report(1480,2050,2070,24),1.48)
+        self.assertTrue(n.fixed())
+        n.receive(report(2400,2070,2090,24),2.40)
+        self.assertTrue(n.relock_pending)
+        self.assertIsNone(n._map_offset())
+        for i in range(1,26):
+            n.receive(report(2400+i*40,2070+i*55,2090+i*56,24),2.4+.04*i)
+        self.assertTrue(n.fixed())
+        trail=n.snapshot(3.4,True)['trail']
+        self.assertIn(1,[p[5] for p in trail])
+        frozen=n.snapshot(5.,True)
+        self.assertEqual(frozen['quality'],'FROZEN')
+        self.assertEqual(frozen['trail'],trail)
+
+    def test_side_without_global_fix(self):
+        for sign in (-1,1):
+            n=Navigator('live',self.cal)
+            pts=[(160-sign*55,y) for y in range(205,95,-10)]
+            for i in range(4):
+                t=1+i*.1
+                n.receive(report(1000+i*100,phase=0,mask=24,dist=180),t)
+                self.assertFalse(n.decide(self.line,pts,now=t,map_box=(145,45,30,90)).source)
+            self.assertFalse(n.anchored)
+            n.receive(report(1400,phase=1,mask=24,dist=180),1.4)
+            cmd=n.command(1.4)
+            self.assertEqual((cmd.source,cmd.obs_side,cmd.speed_hint),(SIDE,1 if sign<0 else 2,0))
+            n.mode='observe'
+            self.assertFalse(n.command(1.4).source)
+            n.mode='live'
+            n.camera_lost()
+            self.assertFalse(n.command(1.4).source)
+            n.receive(report(1440,phase=3,dist=180),1.44)
+            self.assertFalse(n.side_votes)
+
+    def test_approach_echo_dropout_and_recheck(self):
+        n=Navigator('live',self.cal)
+        ribbon=[(215,y) for y in range(205,95,-10)]
+        for i in range(4):
+            t=1+i*.1
+            n.receive(report(1000+i*100,mask=24,dist=180),t)
+            n.decide(self.line,ribbon,now=t,map_box=(145,45,30,90),plan=False)
+        for i in range(4,13):
+            t=1+i*.1
+            n.receive(report(1000+i*100,phase=1 if i==4 else 2,dist=65535),t)
+            cmd=n.decide(self.blank,[],now=t)
+            self.assertEqual((cmd.source,cmd.obs_side,cmd.speed_hint),(SIDE,1,0))
+        n.camera_lost()
+        self.assertFalse(n.command(2.2).source)
+        n.receive(report(2300,phase=2),2.3)
+        self.assertFalse(n.decide(self.blank,[],now=2.3).source)
+        n.receive(report(2400,phase=1,dist=180),2.4)
+        self.assertFalse(n.command(2.4).source)
+
+    def test_camera_thread_cannot_advance_turn(self):
         self.begin()
-        self.nav.relock_pending = True
-        self.nav.clear.clear()
-        self.nav.error = 450.
-        sources2 = {self.rescue(k).source for k in range(59)}
-        self.assertIn(SWEEP, sources2)
-        self.assertIn(SPIN, sources2)
-        # Ultrasonic < 330 mm still enforces CLEARANCE; past route end still stops search.
-        cmd_close = self.rescue(60, dist=200)
-        self.assertFalse(cmd_close.source or cmd_close.line_valid)
-        self.assertEqual(self.nav.snapshot(1.4 + 60 * .04)['block_reason'], 'CLEARANCE')
-        self.nav.route_end = True
-        cmd_end = self.rescue(61, dist=900)
-        self.assertFalse(cmd_end.source or cmd_end.line_valid)
-        self.assertEqual(self.nav.snapshot(1.4 + 61 * .04)['block_reason'], 'UNLOCALIZED')
+        n=self.nav
+        n.pose[2]+=1.9
+        self.rear_path(1.36)
+        n.receive(report(1400,1957,1972,phase=11,allowed=1),1.4)
+        n.decide(self.blank,[],now=1.4,plan=False)
+        self.assertFalse(n.turning)
+        self.assertEqual(n.command(1.4).source,MAP_TURN)
+        n.clearance_points=[dict(x=n.pose[0]+10,y=n.pose[1]+30)]
+        self.assertFalse(n.command(1.4).source)
+        self.assertEqual(n.block_reason,'CLEARANCE')
+        self.assertIsNone(n.goal)
+
+    def test_serial_backlog_cannot_rearm(self):
+        n=Navigator('live',self.cal)
+        sender=Mock(); sender.send.return_value=bytes(8)
+        with patch('navigation.time.monotonic') as clock:
+            for i in range(35):
+                clock.return_value=i*.04
+                n.on_report(sender,report(i*40,56*i,57*i,24 if i else 255))
+            clock.return_value=1.68
+            for i in range(35,39):
+                n.on_report(sender,report(i*40,1957,1972,phase=11,allowed=1))
+                self.assertFalse(sender.send.call_args.args[0].source)
+            self.assertEqual(n.block_reason,'NO_NAV')
+
+    def test_replan_near_obstacle_and_angle_cap(self):
+        self.begin()
+        n=self.nav
+        n.pose=np.array([840.9,746.7,np.deg2rad(-110.2)])
+        n.progress=633
+        n.error=230
+        n.clearance_points=[dict(x=1016,y=724)]
+        self.assertFalse(n._pivot_clear(1.36))
+        self.assertLessEqual(abs(n._map_offset(False)),.48)
+        n.goal=None
+        n.clearance_points=[]
+        n.pose=np.array([4744.8,463.9,np.deg2rad(-59.3)])
+        n.progress=143
+        n.error=281
+        self.rear_path(1.36)
+        n.nav=Nav.parse(report(1360,1957,1972,phase=11,allowed=1))
+        cmd=n.command(1.36)
+        self.assertEqual((cmd.source,cmd.line_offset),(MAP_TURN,-83))
+        n.error=321
+        self.assertFalse(n.command(1.36).source)
+
+    def test_tx_from_nav_without_camera(self):
+        n=Navigator('live')
+        sender=Mock();sender.send.return_value=bytes(8)
+        with patch('navigation.time.monotonic') as clock:
+            for i in range(41):
+                clock.return_value=.04*i
+                n.on_report(sender,report(i*40,56*i,57*i,24 if i else 255))
+            clock.return_value=1.64
+            n.on_report(sender,report(1640,2240,2280,0,11,1))
+            self.assertEqual(sender.send.call_args.args[0].source,MAP_DRIVE)
+            self.assertTrue(n.last_tx[1])
+            n.mode='observe'
+            sender.reset_mock()
+            n.on_report(sender,report(1680,2240,2280,0,11,1))
+            sender.send.assert_not_called()
+
+    def test_unverified_calibration_no_side_or_image_correction(self):
+        cfg=json.loads(self.cal.read_text());cfg['verified_on_mat']=False
+        self.cal.write_text(json.dumps(cfg))
+        n=Navigator('live',self.cal)
+        for i in range(12):
+            n.receive(report(i*80,phase=int(i>8),mask=24 if i else 255,dist=180),i*.08)
+            cmd=n.decide(self.line,[(215,y) for y in range(205,95,-10)],now=i*.08,map_box=(145,45,30,90))
+            self.assertFalse(cmd.source or n.side_votes or n.observed)
+
+    def test_non_map_observations_cannot_command(self):
+        self.begin()
+        self.nav.relock_pending=True
+        self.rescue(0)
+        for i in range(4):
+            cmd=self.nav.decide(self.line,self.pts,now=1.4+i*.03)
+            self.assertFalse(cmd.source or cmd.line_valid)
+        self.nav.relock_pending=False
+        self.assertEqual(self.nav.decide(self.blank,[],ambiguous=True,now=1.5).source,MAP_DRIVE)
+        self.assertFalse(self.rescue(4,dist=180).source)
+        self.assertFalse(self.rescue(5,dist=0).source)
 
 
 if __name__=='__main__':

@@ -1211,7 +1211,7 @@ static void test_verify_waits_for_65ms_reverse_inertia_settle(void)
     }
 }
 
-static void test_scan_retains_sweep_echo_across_specular_dwell(void)
+static void test_scan_retains_sweep_echo_across_specular_dwell(int8_t hint)
 {
     ObstacleAvoidance a;
     obstacle_avoidance_reset(&a);
@@ -1234,6 +1234,7 @@ static void test_scan_retains_sweep_echo_across_specular_dwell(void)
         (void)obstacle_avoidance_step(&a, now, l, r, &centered);
     }
     assert(a.phase == AVOID_SCAN);
+    a.visual_bypass = hint;
 
     for (int i = 0; i < 120 && a.scan_stage == 0u; ++i) {
         now += 10u;
@@ -1291,6 +1292,7 @@ static void test_scan_retains_sweep_echo_across_specular_dwell(void)
         (void)obstacle_avoidance_step(&a, now, l, r, &centered);
     }
     assert(a.phase == AVOID_TURN_OUT && a.pass_mm <= 228u);
+    assert(a.visual_used == (hint != 0) && (!hint || a.side == hint));
 }
 
 static void test_approach_specular_clear_enters_scan_not_follow(void)
@@ -1298,25 +1300,26 @@ static void test_approach_specular_clear_enters_scan_not_follow(void)
     ObstacleAvoidance a;
     obstacle_avoidance_reset(&a);
     scan(&a, 10u, 900u, 290u, 900u);
-    assert(obstacle_avoidance_step(&a, 10u, 0, 0, &centered).action == AVOID_LIMIT_TRACK);
+    assert(obstacle_avoidance_step(&a, 10u, 260, 0, &centered).action == AVOID_LIMIT_TRACK);
     assert(a.phase == AVOID_FOLLOW);
 
     /* Advance past APPROACH recheck travel while front echo drops to 65535 (specular). */
     scan(&a, 50u, 900u, 65535u, 900u);
-    assert(obstacle_avoidance_step(&a, 50u, 120, 120, &centered).action == AVOID_BRAKE);
+    assert(obstacle_avoidance_step(&a, 50u, 380, 120, &centered).action == AVOID_BRAKE);
     assert(a.phase == AVOID_CHECK);
 
     for (int i = 0; i < 6 && a.phase == AVOID_CHECK; ++i) {
         const uint32_t t = 100u + (uint32_t)i * 40u;
         scan(&a, t, 900u, 65535u, 900u);
-        (void)obstacle_avoidance_step(&a, t, 120, 120, &centered);
+        (void)obstacle_avoidance_step(&a, t, 380, 120, &centered);
     }
     assert(a.phase == AVOID_SCAN && a.pass_mm == 290u);
+    assert(a.entry_yaw_mm == 260);
 }
 
 int main(void)
 {
-    test_scan_retains_sweep_echo_across_specular_dwell();
+    for (int8_t hint=-1;hint<=1;++hint) test_scan_retains_sweep_echo_across_specular_dwell(hint);
     test_approach_specular_clear_enters_scan_not_follow();
     test_verify_waits_for_65ms_reverse_inertia_settle();
     test_scan_cancels_false_alarm_when_all_directions_clear();

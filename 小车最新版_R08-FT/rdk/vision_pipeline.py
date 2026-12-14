@@ -677,10 +677,10 @@ def _open_live_camera(device: int) -> Optional[cv2.VideoCapture]:
 
 
 def _make_no_camera_frame(width: int = 640, height: int = 480) -> np.ndarray:
-    """生成无摄像头待机占位画面，标明仅接收 STM32 日志且不发送视觉引导帧。"""
+    """摄像头离线时，串口仍可独立驱动地图救援。"""
     canvas = np.full((height, width, 3), 18, dtype=np.uint8)
-    cv2.putText(canvas, "NO CAMERA - LOG ONLY MODE", (58, 195), cv2.FONT_HERSHEY_SIMPLEX, 1.05, (0, 200, 255), 2)
-    cv2.putText(canvas, "Vision UART TX paused -> STM32 VIS=TIMEOUT", (62, 245), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (200, 220, 240), 2)
+    cv2.putText(canvas, "NO CAMERA", (58, 195), cv2.FONT_HERSHEY_SIMPLEX, 1.05, (0, 200, 255), 2)
+    cv2.putText(canvas, "MAP follows dashboard mode", (62, 245), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (200, 220, 240), 2)
     cv2.putText(canvas, "Streaming STM32 logs on /telemetry", (105, 290), cv2.FONT_HERSHEY_SIMPLEX, 0.68, (140, 240, 160), 2)
     return canvas
 
@@ -718,7 +718,7 @@ def main() -> None:
     else:
         cap = _open_live_camera(args.device)
         if cap is None:
-            print("[WARN] 未检测到摄像头，进入仅日志回传模式（停止发送视觉帧，等待热插拔恢复）", flush=True)
+            print("[WARN] 未检测到摄像头，视觉判侧已关闭，地图救援由网页模式决定", flush=True)
 
     if args.save_debug:
         os.makedirs(args.save_debug, exist_ok=True)
@@ -754,7 +754,7 @@ def main() -> None:
     def _on_stm32_line(line: str) -> None:
         if not nav.accept_log(line):
             return
-        nav.receive(line)
+        nav.on_report(sender,line)
         if streamer is not None:
             streamer.push_stm32_line(line)
         if args.print_stm32:
@@ -777,7 +777,7 @@ def main() -> None:
                     streamer.update_vision_status({
                         "fps": 0.0,
                         "dt_ms": 0.0,
-                        "valid": 0, "tx": False, "camera": False,
+                        "valid": 0, "tx": nav.last_tx[1], "seq":nav.last_tx[0][6], "camera": False,
                         "off": OFFSET_INVALID,
                         "obs": OBS_NONE,
                         "curve": 0,
@@ -786,7 +786,7 @@ def main() -> None:
                 now_s = time.time()
                 if not nav.fault_stop and now_s - last_nocam_log >= 5.0:
                     last_nocam_log = now_s
-                    print("[NO-CAM] 仅接收 STM32 日志模式（未发视觉引导帧）", flush=True)
+                    print("[NO-CAM] 无相机，地图救援由网页模式决定", flush=True)
                 if now_s - last_reopen_ms >= 1.5:
                     last_reopen_ms = now_s
                     cap = _open_live_camera(args.device)
@@ -796,7 +796,7 @@ def main() -> None:
                         print("[OK] 已重连，按当前模式重建视觉跟踪", flush=True)
                         fps_ema = 0.0
                         continue
-                time.sleep(0.2)
+                time.sleep(0.08)
                 continue
 
             t0 = time.time()
@@ -809,10 +809,9 @@ def main() -> None:
                 fps_ema = 0.0
                 nav.camera_lost()
                 signature, same = None, 0
-                nav.transmit(sender,VisionDecision(speed_hint=0),tracker_epoch)
                 tracker_epoch = None
                 last_reopen_ms = time.time()
-                print("[WARN] 摄像头已断开，切换为仅日志回传模式（停止发送视觉帧）", flush=True)
+                print("[WARN] 摄像头已断开，停止视觉判侧，地图救援由网页模式决定", flush=True)
                 continue
 
             stamp = time.monotonic()
@@ -828,19 +827,19 @@ def main() -> None:
             same = same+1 if sig==signature else 0
             signature = sig
             healthy = same<4 and time.time()-t0<.20 and frame[::8,::8].std()>4
-            cmd = nav.decide(decision,tracker.ribbon,tracker.obstacle,tracker.dots,
-                             tracker.ambiguous,healthy,map_box=tracker.map_box,
-                             hard_ambiguous=tracker.hard_ambiguous)
-            frame_bytes,transmitting = nav.transmit(sender,cmd,tracker_epoch)
+            if tracker_epoch != nav.epoch:
+                continue
+            nav.decide(decision,tracker.ribbon,tracker.obstacle,tracker.dots,
+                       tracker.ambiguous,healthy,map_box=tracker.map_box,
+                       hard_ambiguous=tracker.hard_ambiguous,epoch=tracker_epoch,plan=False)
+            frame_bytes,transmitting = nav.last_tx
             if tracker_epoch != nav.epoch:
                 continue
             snap.update(raw_frame=True, ribbon=tracker.ribbon, box=tracker.obstacle, map_box=tracker.map_box,
                         bar=tracker.finish_seg, fin=bool(decision.finish_line),
-                        ambiguous=bool(tracker.ambiguous), proposal=nav.proposal,
-                        block_reason=nav.block_reason,
-                        strategy={k:dict(v) for k,v in nav.strategy.items()},
+                        ambiguous=bool(tracker.ambiguous),
                         candidate=nav.candidate, processing_ms=round(1000*(time.monotonic()-stamp),1))
-            snap.update(tx=transmitting,seq=frame_bytes[6],offset=decision.line_offset,valid=int(decision.line_valid),
+            snap.update(offset=decision.line_offset,valid=int(decision.line_valid),
                         ahead=tracker.ahead,obs=decision.obs_side,healthy=bool(healthy))
             if nav.projected and decision.line_valid and tracker.ribbon:
                 r,f=nav.geo.project([tracker.ribbon[0]])[0]
@@ -866,7 +865,7 @@ def main() -> None:
                     "dt_ms": dt_ms,
                     "valid": int(decision.line_valid), "camera": True,
                     "tx": transmitting, "seq": frame_bytes[6],
-                    "ground":snap.get("ground"), "ahead": tracker.ahead, "speed": cmd.speed_hint, "healthy":bool(healthy),
+                    "ground":snap.get("ground"), "ahead": tracker.ahead, "speed": frame_bytes[2], "healthy":bool(healthy),
                     "off": int(decision.line_offset),
                     "obs": int(decision.obs_side),
                     "curve": int(decision.curve_ahead),
@@ -880,7 +879,7 @@ def main() -> None:
                     f"[{idx:04d}] {dt_ms:5.1f}ms | valid={int(decision.line_valid)} "
                     f"off={decision.line_offset:+4d} curve={int(decision.curve_ahead)} "
                     f"obs={decision.obs_side} fin={int(decision.finish_line)} "
-                    f"spd={cmd.speed_hint}% | tx={frame_bytes.hex() if transmitting else 'OFF'}"
+                    f"spd={frame_bytes[2]}% | tx={frame_bytes.hex() if transmitting else 'OFF'}"
                 )
 
             if args.save_debug and idx % 15 == 0:

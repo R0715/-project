@@ -125,7 +125,19 @@ typedef struct {
     bool post_bypass;
     bool post_bypass_side_clear;
     bool extended_search, ordinary_search;
+    int8_t visual_bypass; /* Fresh CHECK or confirmation scan hint. Never triggers CHECK. */
+    bool visual_used;
+    uint16_t rescue_twice;
+    int32_t rescue_left, rescue_right;
+    uint8_t retries, attempts, failed_align;
+    uint16_t rescue_turn;
+    uint32_t rescue_start;
+    int32_t outward_start;
+    bool steep_miss;
 } ObstacleAvoidance;
+
+enum { MAP_LIMIT_MS = 10000, MAP_LIMIT_MM = 700, MAP_TURN_MM = 600 };
+bool rescue_permitted(const ObstacleAvoidance *a, int direction, bool pivot);
 
 /* Zero-initialize or reset once before enabling motion. */
 void obstacle_avoidance_reset(ObstacleAvoidance *avoidance);
