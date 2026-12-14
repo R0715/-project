@@ -196,17 +196,18 @@ static void test_edge_corner(void)
 {
     const CornerDirection direction = CH1_IS_LEFT ? CORNER_LEFT : CORNER_RIGHT;
     start_tracking();
-    set_gray(0, (1u << 11) | (1u << 8)); /* CH2 and CH3 */
+    set_gray(0, (1u << 11) | (1u << 8)); /* CH2 and CH3 (-24 mm) */
     advance(SAMPLE_MS, true);
     assert(corner.direction == CORNER_NONE);
-    assert(pwm_left == (CH1_IS_LEFT ? 160 : 340));
-    assert(pwm_right == (CH1_IS_LEFT ? 340 : 160));
+    assert(CH1_IS_LEFT ? pwm_left < pwm_right : pwm_left > pwm_right);
+    assert((CH1_IS_LEFT ? pwm_right - pwm_left : pwm_left - pwm_right) == 20);
+    assert(280 - (CH1_IS_LEFT ? pwm_left : pwm_right) == 30);
 
     set_gray(0, 1u << 10); /* CH1 only */
     advance((CORNER_EDGE_SAMPLES - 1) * SAMPLE_MS, true);
     assert(corner.direction == CORNER_NONE);
-    assert(pwm_left == (CH1_IS_LEFT ? 120 : 280));
-    assert(pwm_right == (CH1_IS_LEFT ? 280 : 120));
+    assert(CH1_IS_LEFT ? pwm_left < pwm_right : pwm_left > pwm_right);
+    assert(pwm_left + pwm_right < 560);
     if (LINE_LOSS_CONFIRM_MS == 0) {
         set_centered_line();
     } else {
@@ -252,6 +253,8 @@ static void test_white_confirmation(void)
     assert(run_state == DRIVING && pwm_left == last_left && pwm_right == last_right);
     set_centered_line();
     advance(1, true);
+    assert(run_state == DRIVING);
+    advance(60, true);
     assert(run_state == DRIVING && pwm_left == 280 && pwm_right == 280);
 
     set_gray(0, 0);
@@ -276,13 +279,13 @@ static void test_slow_probe(void)
     set_gray(0, 0);
     advance(SAMPLE_MS + LOSS_CONFIRM_SAMPLE_DELAY_MS - 1u, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_IDLE);
-    assert(pwm_left == (CH1_IS_LEFT ? 160 : 340));
-    assert(pwm_right == (CH1_IS_LEFT ? 340 : 160));
+    assert(pwm_left == (CH1_IS_LEFT ? 250 : 270));
+    assert(pwm_right == (CH1_IS_LEFT ? 270 : 250));
 
     advance(1, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_PROBE);
-    assert(pwm_left == (CH1_IS_LEFT ? 110 : 250));
-    assert(pwm_right == (CH1_IS_LEFT ? 250 : 110));
+    assert(pwm_left == (CH1_IS_LEFT ? 230 : 250));
+    assert(pwm_right == (CH1_IS_LEFT ? 250 : 230));
     Telemetry_ReportStatus(Control_Status());
     assert(strcmp(uart_output, "PROBE\r\n") == 0);
 
@@ -296,8 +299,8 @@ static void test_slow_probe(void)
     assert(run_state == DRIVING && recovery_phase == RECOVERY_PROBE);
     advance(SAMPLE_MS, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_IDLE && !white_pending);
-    assert(pwm_left == (CH1_IS_LEFT ? 270 : 290));
-    assert(pwm_right == (CH1_IS_LEFT ? 290 : 270));
+    assert(pwm_left == (CH1_IS_LEFT ? 277 : 283));
+    assert(pwm_right == (CH1_IS_LEFT ? 283 : 277));
 
     if (LINE_LOSS_WAIT_MS == 0) {
         start_tracking();
@@ -353,8 +356,8 @@ static void test_braked_wait(void)
     assert(recovery_phase == RECOVERY_WAIT && pwm_left == 0 && pwm_right == 0);
     advance(SAMPLE_MS, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_IDLE);
-    assert(pwm_left == (CH1_IS_LEFT ? 270 : 290));
-    assert(pwm_right == (CH1_IS_LEFT ? 290 : 270));
+    assert(pwm_left == (CH1_IS_LEFT ? 277 : 283));
+    assert(pwm_right == (CH1_IS_LEFT ? 283 : 277));
 
     start_tracking();
     set_gray(0, 0);
@@ -410,6 +413,70 @@ static void test_finish_line_all_black(void)
     assert(strcmp(uart_output, "STOP FINISH\r\nSTOP GRAY CH1-8=11011111\r\n") == 0);
 }
 
+static void test_smooth_tracking(void)
+{
+    /* 1. Center 4-step sequence keeps both center probes on black -> strictly 280/280. */
+    start_tracking();
+    set_gray(CH5_A, (1u << 8) | CH4_B); /* CH3+4+5 (0x1C) */
+    advance(SAMPLE_MS, true);
+    assert(pwm_left == 280 && pwm_right == 280);
+    set_gray((1u << 5) | CH5_A, CH4_B); /* CH4+5+6 (0x38) */
+    advance(SAMPLE_MS, true);
+    assert(pwm_left == 280 && pwm_right == 280);
+    set_centered_line(); /* CH4+5 (0x18) */
+    advance(SAMPLE_MS, true);
+    assert(pwm_left == 280 && pwm_right == 280);
+
+    /* 2. Single center probe uses 25% attenuated micro-correction. */
+    start_tracking();
+    set_gray(0u, CH4_B); /* CH4 only (0x08) */
+    advance(SAMPLE_MS, true);
+    assert(pwm_left == (CH1_IS_LEFT ? 276 : 284));
+    assert(pwm_right == (CH1_IS_LEFT ? 284 : 276));
+    advance(100, true);
+    assert(pwm_left == (CH1_IS_LEFT ? 277 : 283));
+    assert(pwm_right == (CH1_IS_LEFT ? 283 : 277));
+
+    start_tracking();
+    set_gray(CH5_A, 0u); /* CH5 only (0x10) */
+    advance(SAMPLE_MS, true);
+    assert(pwm_left == (CH1_IS_LEFT ? 284 : 276));
+    assert(pwm_right == (CH1_IS_LEFT ? 276 : 284));
+    advance(100, true);
+    assert(pwm_left == (CH1_IS_LEFT ? 283 : 277));
+    assert(pwm_right == (CH1_IS_LEFT ? 277 : 283));
+
+    /* 3. Asymmetric 4-sensor bend (CH2+3+4+5, |err|=12 mm > 6 mm) still steers. */
+    start_tracking();
+    set_gray(CH5_A, (1u << 11) | (1u << 8) | CH4_B);
+    advance(SAMPLE_MS, true);
+    assert(CH1_IS_LEFT ? pwm_left < pwm_right : pwm_left > pwm_right);
+
+    /* 4. Filtered + clamped D and slew-rate limit prevent sudden steering reversals. */
+    start_tracking();
+    set_gray(0u, (1u << 8) | CH4_B); /* CH3+4 (-12 mm) */
+    advance(100, true);
+    int16_t prev_diff = (int16_t)(pwm_left - pwm_right);
+    set_gray((1u << 5) | CH5_A, 0u); /* Sudden jump to CH5+6 (+12 mm) */
+    for (int i = 0; i < 5; ++i) {
+        advance(SAMPLE_MS, true);
+        const int16_t diff = (int16_t)(pwm_left - pwm_right);
+        const int16_t step = diff > prev_diff ? (int16_t)(diff - prev_diff) : (int16_t)(prev_diff - diff);
+        assert(step <= 21);
+        prev_diff = diff;
+    }
+
+    /* 5. Rate-of-change slows bend entry at offset=12 mm and recovers once steady. */
+    start_tracking();
+    set_gray(0u, (1u << 8) | CH4_B);
+    advance(SAMPLE_MS, true);
+    assert(pwm_left + pwm_right < 560);
+    advance(150, true);
+    assert(pwm_left + pwm_right == 560);
+    assert(CH1_IS_LEFT ? pwm_left < pwm_right : pwm_left > pwm_right);
+
+}
+
 int main(void)
 {
     reset_firmware();
@@ -436,10 +503,11 @@ int main(void)
     set_gray((1u << 5) | CH5_A, 0u); /* CH5 and CH6 */
     advance(SAMPLE_MS, true);
     if (CH1_IS_LEFT) {
-        assert(pwm_left > 280 && pwm_right < 280);
+        assert(pwm_left > pwm_right);
     } else {
-        assert(pwm_left < 280 && pwm_right > 280);
+        assert(pwm_left < pwm_right);
     }
+    assert(pwm_left + pwm_right < 560);
     set_gray(0, 0);
     advance(SAMPLE_MS + LOSS_STOP_SAMPLE_DELAY_MS, true);
     assert_braking(LINE_LOST);
@@ -464,6 +532,7 @@ int main(void)
     assert_braking(LINE_AMBIGUOUS);
 
     test_finish_line_all_black();
+    test_smooth_tracking();
     test_wide_corner();
     test_edge_corner();
     test_corner_timeout();
