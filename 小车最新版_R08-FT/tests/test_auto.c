@@ -196,12 +196,12 @@ static void test_edge_corner(void)
 {
     const CornerDirection direction = CH1_IS_LEFT ? CORNER_LEFT : CORNER_RIGHT;
     start_tracking();
-    set_gray(0, (1u << 11) | (1u << 8)); /* CH2 and CH3 (-24 mm) */
+    set_gray(0, (1u << 11) | (1u << 8)); /* CH2 and CH3 (-24 mm, outer fast slew) */
     advance(SAMPLE_MS, true);
     assert(corner.direction == CORNER_NONE);
     assert(CH1_IS_LEFT ? pwm_left < pwm_right : pwm_left > pwm_right);
-    assert((CH1_IS_LEFT ? pwm_right - pwm_left : pwm_left - pwm_right) == 20);
-    assert(280 - (CH1_IS_LEFT ? pwm_left : pwm_right) == 30);
+    assert((CH1_IS_LEFT ? pwm_right - pwm_left : pwm_left - pwm_right) == 60);
+    assert(280 - (CH1_IS_LEFT ? pwm_left : pwm_right) == 50);
 
     set_gray(0, 1u << 10); /* CH1 only */
     advance((CORNER_EDGE_SAMPLES - 1) * SAMPLE_MS, true);
@@ -279,13 +279,13 @@ static void test_slow_probe(void)
     set_gray(0, 0);
     advance(SAMPLE_MS + LOSS_CONFIRM_SAMPLE_DELAY_MS - 1u, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_IDLE);
-    assert(pwm_left == (CH1_IS_LEFT ? 250 : 270));
-    assert(pwm_right == (CH1_IS_LEFT ? 270 : 250));
+    assert(pwm_left == (CH1_IS_LEFT ? 230 : 290));
+    assert(pwm_right == (CH1_IS_LEFT ? 290 : 230));
 
     advance(1, true);
     assert(run_state == DRIVING && recovery_phase == RECOVERY_PROBE);
-    assert(pwm_left == (CH1_IS_LEFT ? 230 : 250));
-    assert(pwm_right == (CH1_IS_LEFT ? 250 : 230));
+    assert(pwm_left == (CH1_IS_LEFT ? 190 : 250));
+    assert(pwm_right == (CH1_IS_LEFT ? 250 : 190));
     Telemetry_ReportStatus(Control_Status());
     assert(strcmp(uart_output, "PROBE\r\n") == 0);
 
@@ -475,6 +475,12 @@ static void test_smooth_tracking(void)
     assert(pwm_left + pwm_right == 560);
     assert(CH1_IS_LEFT ? pwm_left < pwm_right : pwm_left > pwm_right);
 
+    /* 6. Outer-band error (|err| >= 24 mm) relaxes steer slew step to react fast in sharp bends. */
+    start_tracking();
+    set_gray(0u, (1u << 10) | (1u << 11)); /* CH1+2 (-36 mm) */
+    advance(SAMPLE_MS, true);
+    const int16_t outer_diff = (int16_t)(pwm_right - pwm_left);
+    assert((CH1_IS_LEFT ? outer_diff : -outer_diff) >= 55);
 }
 
 int main(void)

@@ -54,7 +54,11 @@ enum {
     FINISH_FINAL_GUARD_MS = 1000,
     HANDOFF_SLOW_MM = 250,
     HANDOFF_SLOW_MS = 1000,
-    FINISH_SWEEP_MS = 60,
+    POST_OBS4_BOOST_END_MM = 900,
+    POST_OBS4_BASE_PERCENT = 31,
+    POST_OBS4_CURVE_MIN_PERCENT = 22,
+    POST_OBS4_CORNER_LEFT_PERCENT = 33,
+    FINISH_SWEEP_MS = 90,
     SLOW_TRACK_PWM = 220,
     TRACK_PITCH_MM = 12,
     TRACK_EDGE_MM = 42,
@@ -64,6 +68,8 @@ enum {
     TRACK_BASE_ACCEL_PM = 10,
     TRACK_BASE_DECEL_PM = 20,
     TRACK_STEER_STEP_PM = 10,
+    TRACK_OUTER_ERR_MM = 24,
+    TRACK_OUTER_STEER_STEP_PM = 30,
     FINISH_CONFIRM_MS = 10,
     AMBIGUOUS_CONFIRM_MS = 600,
     CONTROL_DEADLINE_MS = 60,
@@ -77,6 +83,8 @@ static const float corner_edge_mm = 40.0f;
 _Static_assert(MOTOR_PWM_LIMIT == TRACK_MAX_PERCENT * 10, "PWM limit mismatch");
 _Static_assert(CORNER_OUTER_PERCENT <= TRACK_MAX_PERCENT, "Corner PWM exceeds limit");
 _Static_assert(PROBE_PWM_PERCENT <= TRACK_MAX_PERCENT, "Probe PWM exceeds limit");
+_Static_assert(POST_OBS4_BASE_PERCENT <= TRACK_MAX_PERCENT, "Post-obs4 base PWM exceeds limit");
+_Static_assert(POST_OBS4_CORNER_LEFT_PERCENT <= TRACK_MAX_PERCENT, "Post-obs4 corner PWM exceeds limit");
 
 typedef struct {
     CornerDirection direction;
@@ -743,8 +751,10 @@ static const char *gate_search(uint32_t now, int32_t left, int32_t right)
     return 0;
 }
 
-static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_limit)
+static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_limit,
+                                   bool *post_obs4_boost)
 {
+    *post_obs4_boost = false;
     check_encoders(now);
     if (run_state != DRIVING) {
         return false;
@@ -852,6 +862,14 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
             *track_limit = SLOW_TRACK_PWM;
         }
     }
+    /* Known track layout: continuous left bend right after the 4th bypass can boost until 900 mm. */
+    if (!slow_handoff && completed_bypasses >= COURSE_BYPASSES && last_avoid_end_ms != 0u) {
+        const int64_t twice = (int64_t)left_mm - last_avoid_end_left_mm +
+                              (int64_t)right_mm - last_avoid_end_right_mm;
+        if (twice >= 2 * HANDOFF_SLOW_MM && twice < 2 * POST_OBS4_BOOST_END_MM) {
+            *post_obs4_boost = true;
+        }
+    }
     return true;
 }
 
@@ -896,7 +914,7 @@ static void clamp_track_pair(int32_t *left, int32_t *right, uint16_t track_limit
 }
 
 /* Post-avoidance normal tracking only. Keeps line.error_mm raw for avoidance/corner. */
-static void smooth_track_pwm(uint32_t now, uint16_t track_limit,
+static void smooth_track_pwm(uint32_t now, uint16_t track_limit, bool boost_left_curve,
                              uint16_t *out_left, uint16_t *out_right)
 {
     if (line.status != LINE_FOLLOW_TRACKING) {
@@ -934,9 +952,9 @@ static void smooth_track_pwm(uint32_t now, uint16_t track_limit,
     track_smooth.filtered_rate = rate;
     track_smooth.last_ms = now;
 
-    const float cruise_pm = (float)TRACK_BASE_PERCENT * 10.0f;
+    const float cruise_pm = (float)(boost_left_curve ? POST_OBS4_BASE_PERCENT : TRACK_BASE_PERCENT) * 10.0f;
     const float max_pm = (float)TRACK_MAX_PERCENT * 10.0f;
-    const float curve_min_pm = (float)CURVE_MIN_BASE_PERCENT * 10.0f;
+    const float curve_min_pm = (float)(boost_left_curve ? POST_OBS4_CURVE_MIN_PERCENT : CURVE_MIN_BASE_PERCENT) * 10.0f;
     const float offset = ctrl_error < 0.0f ? -ctrl_error : ctrl_error;
     const float abs_rate = rate < 0.0f ? -rate : rate;
     float base_pm = cruise_pm;
@@ -957,7 +975,8 @@ static void smooth_track_pwm(uint32_t now, uint16_t track_limit,
     } else if (d_term < -(float)TRACK_D_LIMIT_PM) {
         d_term = -(float)TRACK_D_LIMIT_PM;
     }
-    float steering = config.kp * 10.0f * ctrl_error + d_term;
+    const float p_scale = (boost_left_curve && ctrl_error < 0.0f) ? 1.15f : 1.0f;
+    float steering = config.kp * 10.0f * p_scale * ctrl_error + d_term;
     const float headroom = max_pm - base_pm;
     const float steer_limit = base_pm < headroom ? base_pm : headroom;
     if (steering > steer_limit) {
@@ -973,10 +992,13 @@ static void smooth_track_pwm(uint32_t now, uint16_t track_limit,
     float out_base = 0.5f * (float)(target_left + target_right);
     float out_steer = 0.5f * (float)(target_left - target_right);
     if (track_smooth.has_output) {
+        const float steer_step = offset >= (float)TRACK_OUTER_ERR_MM
+            ? (float)TRACK_OUTER_STEER_STEP_PM
+            : (float)TRACK_STEER_STEP_PM;
         out_base = slew_float(track_smooth.last_base_pm, out_base,
                               (float)TRACK_BASE_ACCEL_PM, (float)TRACK_BASE_DECEL_PM);
         out_steer = slew_float(track_smooth.last_steer_pm, out_steer,
-                               (float)TRACK_STEER_STEP_PM, (float)TRACK_STEER_STEP_PM);
+                               steer_step, steer_step);
     }
 
     int32_t left = (int32_t)(out_base + out_steer + 0.5f);
@@ -1010,7 +1032,8 @@ void Control_Step(uint32_t now)
     }
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
     uint16_t track_limit = MOTOR_PWM_LIMIT;
-    if (!avoidance_allows_track(now, raw, &track_limit)) {
+    bool post_obs4_boost = false;
+    if (!avoidance_allows_track(now, raw, &track_limit, &post_obs4_boost)) {
         return;
     }
 #endif
@@ -1043,7 +1066,7 @@ void Control_Step(uint32_t now)
     const unsigned guard = all_bypassed ? FINISH_FINAL_GUARD_MS : FINISH_POST_AVOID_MS;
     finish_ready = finish_ready && final_leg && (last_avoid_end_ms == 0u || now - last_avoid_end_ms >= guard);
     if (finish_ready) {
-        if (track_limit > SLOW_TRACK_PWM) {
+        if (!post_obs4_boost && track_limit > SLOW_TRACK_PWM) {
             track_limit = SLOW_TRACK_PWM;
         }
         if (finish_swept(line.black_mask, width, now)) {
@@ -1139,8 +1162,15 @@ void Control_Step(uint32_t now)
 
     if (corner.direction != CORNER_NONE) {
         reset_track_smooth();
-        uint8_t left = corner.direction == CORNER_RIGHT ? CORNER_OUTER_PERCENT : 0u;
-        uint8_t right = corner.direction == CORNER_LEFT ? CORNER_OUTER_PERCENT : 0u;
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+        const uint8_t outer_percent = (post_obs4_boost && corner.direction == CORNER_LEFT)
+            ? POST_OBS4_CORNER_LEFT_PERCENT
+            : CORNER_OUTER_PERCENT;
+#else
+        const uint8_t outer_percent = CORNER_OUTER_PERCENT;
+#endif
+        uint8_t left = corner.direction == CORNER_RIGHT ? outer_percent : 0u;
+        uint8_t right = corner.direction == CORNER_LEFT ? outer_percent : 0u;
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
         const uint8_t peak = left > right ? left : right;
         if ((unsigned)peak * 10u > track_limit) {
@@ -1156,10 +1186,10 @@ void Control_Step(uint32_t now)
 
     uint16_t left_pm = 0u, right_pm = 0u;
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
-    smooth_track_pwm(now, track_limit, &left_pm, &right_pm);
+    smooth_track_pwm(now, track_limit, post_obs4_boost, &left_pm, &right_pm);
 #else
     check_encoders(now);
-    smooth_track_pwm(now, MOTOR_PWM_LIMIT, &left_pm, &right_pm);
+    smooth_track_pwm(now, MOTOR_PWM_LIMIT, false, &left_pm, &right_pm);
 #endif
     set_drive_pwm_pm(left_pm, right_pm);
 }
