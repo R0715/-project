@@ -1,9 +1,25 @@
 # 会话上下文同步（SESSION_CONTEXT）
 
-- **最后更新时间**　2026-12-15 16:36（上海时间）
-- **当前执行 Agent**　Gemini（双端均已上车：RDK 7 个文件热部署生效 + STM32 急停与悬空停机固件烧录校验并启动核验通过，待拔线恢复 JP1 与供电实车测试）
+- **最后更新时间**　2026-12-15 17:10（上海时间）
+- **当前执行 Agent**　Codex
 
-### 最新进度
+### 最新进度 · 狂暴模式（待实车验证）
+
+**代码与 Git 状态**　已核对远端基线 `c7d1499`。狂暴模式代码、测试与说明提交为 `d80e705`，本次按用户要求与交接文档一并推送至 `origin/astra`。未同步 RDK，未烧录或实跑。保留原有未跟踪 `小车最新版_R08-FT/build/`。上一轮双端上车记录见下方，未重新连接实车。
+
+**本轮已完成工作与验证结果**
+
+- 用户指定使用 `astra` 控制代码和《赛场标定.zip》。压缩包只有标定资料，取《障碍物底座坐标.csv》四组综合坐标与障碍侧别，未采用其他旧版固件。工程路径以下均相对 `小车最新版_R08-FT/`。
+- `rdk/navigation.py` 新增 `rage`，以视觉辅助为基础，匹配 59、188、341、567 四个黑线采样点。仅在正向定位、有效遥测、CHECK 复核、距离和净空符合时建议左、右、左、左绕行。可靠实时判侧与标定冲突时使用实时结果。沿用现有 SIDE 协议，不提高 PWM，不改 STM32。设定依据与参数见 `rdk/ATLAS.md` 及 `README.md`。
+- `rdk/mjpeg_server.py`、`rdk/vision_pipeline.py`、`rdk/dashboard.html`、`rdk/map.js`、`rdk/map.css` 接入按钮、命令行、标定点显示与回放，默认仍为 live。沿用行车锁定、录像锁、同源及令牌校验。新增 `tests/test_rage.py`，扩展 `tests/test_navigation.py`。已单独打包并校验《R08-FT_狂暴模式.zip》。
+- `python -B tests/test_rage.py` 5 项、`python -B tests/test_navigation.py` 32 项、`python -B -m unittest discover -s tests -p test_map4.py` 20 项、`node --check rdk/map.js` 和 Git Bash 下 `bash tests/run.sh`（cc 映射到 GCC）通过。用临时主机测试将 Python 组帧送入 STM32 集成模拟器，四障均进入 TURN_OUT，SD 依次为 -1、1、-1、-1。Edge 本地模拟 1280、360、320 宽度，三模式互切、图层与只读回放通过。
+- CubeIDE GNU ARM 14.3 工具链运行 `python build_r08.py --toolchain <工具链目录> --output-dir build/rage-verify`，HEX SHA-256 为 `895f8a1da450b1a4aee34ab49755733a7af568eae32a663ca9da5f040feaa8c4`，与前轮上车记录相同。
+
+**当前未解决的问题**　Windows 离线全套 Python 回归使用 GCC 和二进制 stdin 适配，原版 74 项中 70 项通过，本版 79 项中 75 项通过。两版相同的 4 个问题为 `test_camera_link` 仍预期第一帧不行动，`test_dashboard` 的 `test_cross_round_trip`、`test_fault_report_only_once`、`test_timeout` 仍预期旧的横压黑线转向及救援超时。未修改这些测试或救车行为。第三张照片只拍到末障，其余点不能据此确认。新模式阈值尚未实跑验证。
+
+**下一步待办与物理核验**　若用户要求部署，先确认停车且录像空闲，备份并同步上述 6 个 RDK 文件，保留板端标定与启动参数。沿用 c7d1499 无需重刷 STM32。确认下载线、JP1、供电与探头位置，先架空且断电机动力、避免全黑 5 秒发车，验证切换、锁定和急停，再核对实地摆位、四障 PRESET 与 TURN_RAW、实际绕行及回线。未获明确指令不要烧录或推送。
+
+### 上一轮记录 · 2026-12-15 16:36 Gemini
 - **STM32 烧录与启动核验完成（2026-12-15 16:36 CST）**：
   - 使用 CubeIDE GNU ARM `14.3.rel1` 工具链生成 `build/estop-lift-candidate/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex`（`35504` 字节，`35` 页，`[0x08000000, 0x08008AB0)`，保留末尾 1 KiB 黑匣子页；SHA-256 `895f8a1da450b1a4aee34ab49755733a7af568eae32a663ca9da5f040feaa8c4`）。
   - 经 RDK `/dev/ttyUSB0`（`~/stm32-isp/isp.py --receive` + `stm32flash 0.5`，`57600 8E1`）识别 `Device ID: 0x0410`（Bootloader `0x22`），擦写前 `35` 页并逐页回读校验至 `0x08008ab0 (100.00%) Done`，执行 `Starting execution at address 0x08000000... done`（退出码 `0`）。
@@ -56,10 +72,7 @@
     - `134324`：`MAP_TURN/OK: 196`（0 HOLD）
     - `134435`：`MAP_TURN/S_SEARCH: 45`（0 HOLD）
 
-### 待用户确认的下一步
-1. 是否将上述 11 个修改文件（并同步 `小组仓库_astra/SESSION_CONTEXT.md`）提交到 `astra`（以及本机终端 `git push origin astra`）。
-2. 是否热部署 `rdk/navigation.py` 至 RDK（保持 `--mode live` 不变）。
-3. 是否单独确认编译并烧录新版 STM32 固件。
+以上提交、部署及烧录状态以后续 `c7d1499` 的交接为准。
 
 ### 历史记录（2026-12-15 14:05，已被上方救车全放开更新）
 - 四趟新复盘（`134324`/`134435`/`133501`/`133805`）确认 `134324` 与 `134435` 均在第 3 障右弯（`prog≈353..356`）因 `REJOIN_LIMIT_MM=900 mm` 转入 `RESCUE`，且 `134324`/`133501`/`133805` 均撞上 RDK `SWEEP_BLOCKED`→`REAR` 死锁。随后按用户要求实施了上述救车阶段全链路放开。
