@@ -707,6 +707,28 @@ static const char *gate_search(uint32_t now, int32_t left, int32_t right)
         return 0;
     }
     if (vision.reason == GUIDE_WAIT) avoidance.extended_search = true;
+    if (!avoidance.realigning) {
+        /* Rescue phase: lift all software gates (settle, sonar, chunk, pivot cap, drift).
+         * Motor protection (AVOIDANCE_STALL, ENCODER_RATE, CONTROL_TIMEOUT, PWM cap) stays active. */
+        search.settling = false;
+        if (vision.mode != VIS_STEER) {
+            search.direction = 0;
+            search.moving = false;
+            return 0;
+        }
+        avoidance.extended_search = true;
+        const int8_t dir = vision.left > vision.right ? 1 : vision.left < vision.right ? -1 : 0;
+        if (!search.moving) {
+            search.moving = true;
+            search.began = now;
+            search.chunk_start = avoidance.rescue_twice;
+            if (avoidance.attempts < UINT8_MAX) ++avoidance.attempts;
+        }
+        search.direction = vision.pivot ? dir : 0;
+        search.last_l = left;
+        search.last_r = right;
+        return 0;
+    }
     if (search.settling && now-search.paused < 100) {
         suspend_vision(now);
         guide.allowed = true;
@@ -848,21 +870,7 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
         (previous_phase == AVOID_VERIFY && avoidance.check.search == AVOID_RESCUE))
         search.turned = avoidance.rescue_turn;
     if (command.action == AVOID_REQUEST_VISION) {
-        request_vision(now, avoidance.cross.active ? 16u :
-                       avoidance.realigning ? 18u : REJOIN_RESCUE_PERCENT);
-        if (avoidance.cross.active) {
-            /* Fresh, same-direction pivots only. No drive, even on white.
-             * A confirmed wait on white releases the lease under brake. */
-            if (vision.reason == GUIDE_WAIT && !line.black_mask) {
-                avoidance.cross.active = avoidance.cross.advancing = false;
-                pause_search(now, GUIDE_SETTLE);
-            } else if (vision.mode == VIS_STEER) {
-                const int8_t dir = vision.angle > 0 ? 1 : -1;
-                if (!vision.pivot || (avoidance.cross.direction && dir != avoidance.cross.direction))
-                    pause_search(now, GUIDE_INVALID);
-                else avoidance.cross.direction = dir;
-            }
-        }
+        request_vision(now, avoidance.realigning ? 18u : REJOIN_RESCUE_PERCENT);
         if (avoidance.realigning && vision.mode == VIS_STEER && !vision.pivot) {
             pause_search(now, GUIDE_INVALID);
         }

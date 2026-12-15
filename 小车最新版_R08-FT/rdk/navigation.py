@@ -28,7 +28,7 @@ FOLLOW, CHECK, SCAN, TURN_OUT, VERIFY, RESCUE = 0, 1, 2, 3, 10, 11
 ALLOW_REALIGN = False
 # Fallback S-wave search when primary MAP rescue fails to find a valid target.
 ALLOW_S_SEARCH = True
-S_SEARCH_DELAY = 0.20  # Total travel/time/turn budgets belong to STM32.
+S_SEARCH_DELAY = 0.0  # Immediate fallback in rescue phase; no artificial delay.
 
 
 @dataclass(frozen=True)
@@ -70,7 +70,7 @@ class Nav:
                 or not 0 <= n.mask <= 255 or not 0 <= n.recovery <= 4 or n.allowed not in (0,1)
                 or n.recovery in (3,4) and n.phase!=RESCUE
                 or n.recovery==4 and n.active and (n.active!=4 or n.pwm_l*n.pwm_r>=0)
-                or n.allowed and ((n.mask and n.recovery not in (3,4)) or not n.window) or n.active and not n.allowed
+                or n.allowed and ((n.mask and n.phase != RESCUE) or not n.window) or n.active and not n.allowed
                 or max(abs(n.pwm_l), abs(n.pwm_r)) > 420 or not 0 <= n.scan <= 5000
                 or not 0 <= n.used <= 31 or not 0 <= n.hands <= 255
                 or any(not 0 <= v <= 65535 for v in n.ranges)):
@@ -254,6 +254,14 @@ class Navigator:
             self.weak_travel = self.blind_turn = 0.
             self.s_fail_since = None
             self.s_start = None
+            self.s_latch = False
+            self.s_interrupt_reason = None
+            self.map_no_hit_mm = 0.
+            self.pred_line_hit = False
+            self.actual_line_hit = False
+            self.white_miss_mm = 0.
+            self.white_falsified = False
+            self.reloc_reason = None
             self.cross_heading = self.cross_side = None
             self.s_forward = 0.
             self.s_sign = 1
@@ -346,7 +354,8 @@ class Navigator:
             if self.mode=='observe' or epoch!=self.epoch or self.finished:
                 return bytes(8),False
             n = self.nav
-            fresh = n and 0 <= time.monotonic()-self.received <= .15 and self.good_nav >= 2
+            in_rescue = bool(n and n.window and n.allowed and n.recovery != 3)
+            fresh = n and 0 <= time.monotonic()-self.received <= (.35 if in_rescue else .15) and self.good_nav >= (1 if in_rescue else 2)
             side = fresh and cmd.source == SIDE and n.phase in (CHECK,SCAN) and not n.recovery
             guide = fresh and cmd.source in (MAP_DRIVE,MAP_TURN) and n.allowed and n.window
             if fresh and n.recovery==4 and cmd.source!=MAP_TURN:
@@ -371,7 +380,7 @@ class Navigator:
                 # spent draining a batch of already stale serial packets.
                 offset = now-n.ms*.001
                 self.clock_floor = offset if self.clock_floor is None else min(offset,self.clock_floor)
-                if offset-self.clock_floor>.12:
+                if not n.window and offset-self.clock_floor>.12:
                     self.good_nav = 0
                     self.scan_hint = None
                     self.side_votes.clear()
@@ -539,14 +548,20 @@ class Navigator:
                         self.weak_travel += (abs(dl)+abs(dr))/2
                         if self.confidence=='LOST':
                             self.blind_turn += abs(degrees(turn))
-                    if self.window is not None and self.stage == 'S_SEARCH':
+                    if self.window is not None and (self.stage == 'S_SEARCH' or self.s_latch):
                         if dl>=0 and dr>=0:
                             self.s_forward += ds
                     self.path += (abs(dl)+abs(dr))/2
                     move(self.pose,ds,turn)
                     move(self.raw,ds,turn)
                     stationary_pivot = dl*dr<0 and abs(ds)<.15*(abs(dl)+abs(dr))
+                    if self.window is not None and n.allowed and n.recovery not in (3, 4):
+                        if n.mask:
+                            self.map_no_hit_mm = 0.
+                        elif not stationary_pivot and dl >= 0 and dr >= 0 and ds > 0:
+                            self.map_no_hit_mm += ds
                     self._advance_route(n,ds,turn,stationary_pivot)
+                    self._check_white_falsification(n,ds,stationary_pivot)
                     # Heading error while rotating primarily affects the next
                     # translation. Do not charge a stationary pivot as an arc.
                     yaw_cost = 6 if stationary_pivot else 15
@@ -590,6 +605,12 @@ class Navigator:
                 self.window = now
                 self.weak_travel = self.blind_turn = 0.
                 self.s_fail_since = self.s_start = None
+                self.s_latch = False
+                self.s_interrupt_reason = None
+                self.map_no_hit_mm = 0.
+                self.white_miss_mm = 0.
+                self.white_falsified = False
+                self.reloc_reason = None
                 self.s_forward = 0.
                 self.s_sign = 1
                 self.last_action = None
@@ -605,12 +626,25 @@ class Navigator:
                 self.goal = None
                 self.turning = False
                 self.s_fail_since = None
+                if n.mask or n.phase == VERIFY:
+                    if self.s_latch:
+                        self.s_interrupt_reason = 'GRAY_HIT'
+                    self.s_latch = False
+                    self.map_no_hit_mm = 0.
+                    self.white_miss_mm = 0.
+                    self.white_falsified = False
                 if n.phase!=VERIFY and not n.window:
+                    if self.s_latch:
+                        self.s_interrupt_reason = 'WINDOW_EXIT'
                     if self.window is not None and n.phase==FOLLOW and not n.recovery:
                         self.detail['result']='HANDOFF' if n.hands>self.noted_hands else 'GRAY_OK'
                     self.window = None
                     self.s_start = None
+                    self.s_latch = False
                     self.s_forward = 0.
+                    self.map_no_hit_mm = 0.
+                    self.white_miss_mm = 0.
+                    self.white_falsified = False
             if n.active==4:
                 self.last_action=dict(ms=n.ms,pwm=[n.pwm_l,n.pwm_r],enc=[n.l,n.r])
             if n.phase==VERIFY and self.window is not None:
@@ -679,14 +713,31 @@ class Navigator:
                 self.bends.clear()
             start,p = self.detour
             forward = (self.raw[:2]-p[:2]) @ arrow(p[2])
-            # The track may bend during a long detour. Bound progress by
-            # both the along-heading projection and the reachable local arc.
+            # The track may bend during a long detour. Couple heading, pose
+            # projection, and local reachable arc without jumping branches.
             prior = max(0.,start+self.sign*min(1150.,max(0.,float(forward))))
-            self.station = prior
+            if self.sign > 0 and self.error < 240 and not self.heading_conflict and not self.relock_pending:
+                center_i = min(len(LINE)-1, max(self.progress, round(prior/10))) if prior >= self.station else self.progress
+                lo = max(0, center_i - 20)
+                hi = min(len(LINE), center_i + 61)
+                best_score, best_k, best_d, best_hd = 1e9, None, 1e9, 3.15
+                for k in range(lo, hi):
+                    d_k = float(np.linalg.norm(LINE[k] - self.pose[:2]))
+                    hd_k = abs(wrap(tangent(k) - self.pose[2]))
+                    sc = d_k + 90.0 * hd_k + 0.35 * abs(k * 10.0 - self.station)
+                    if sc < best_score:
+                        best_score, best_k, best_d, best_hd = sc, k, d_k, hd_k
+                if (best_k is not None and best_d < 220.0 and best_hd < 1.05
+                        and self.station - 80.0 <= best_k * 10.0 <= self.station + 350.0):
+                    self.station = max(0., self.station + clip(best_k * 10.0 - self.station, 25.0))
+                elif abs(prior - self.station) <= 220.0:
+                    self.station = prior
+            else:
+                self.station = prior
             if self.error<155 and n.phase in (5,8,VERIFY) and n.mask in (8,16,24):
-                j,d=nearest(body(self.pose,0,self.geo.lead),min(len(LINE)-1,round(prior/10)),15,21)
+                j,d=nearest(body(self.pose,0,self.geo.lead),min(len(LINE)-1,round(self.station/10)),15,21)
                 if d<85 and abs(wrap(tangent(j)-self.pose[2]))<.8:
-                    self.station += clip(j*10-prior,90.)
+                    self.station += clip(j*10-self.station,90.)
             self.follow_hits = 0
         else:
             if self.detour is not None:
@@ -704,6 +755,31 @@ class Navigator:
             self.station = max(0.,self.station+self.sign*step)
         self.route_end = self.sign>0 and self.station > COURSE['length']+120
         self.progress = min(len(LINE)-1,round(self.station/10))
+
+    def _check_white_falsification(self, n, ds, stationary_pivot=False):
+        if not self.anchored or self.gap:
+            self.pred_line_hit = False
+            self.actual_line_hit = bool(n.mask)
+            return
+        foot = body(self.pose, 0, self.geo.lead)
+        _, dist = nearest(foot, self.progress, back=25, ahead=60)
+        self.pred_line_hit = bool(dist <= 45.0)
+        self.actual_line_hit = bool(n.mask)
+        if self.window is None or not n.allowed or n.recovery in (3, 4):
+            return
+        if n.mask:
+            self.white_miss_mm = 0.
+            self.white_falsified = False
+        elif self.pred_line_hit and not stationary_pivot and ds > 0:
+            self.white_miss_mm += ds
+            self.error = min(650., self.error + ds * 0.45)
+            if self.white_miss_mm >= 95.0:
+                self.white_falsified = True
+                self.reloc_reason = 'ALL_WHITE_FALSIFIED'
+                self.error = max(self.error, 420.)
+                self.goal = None
+                self.hypotheses = []
+                self.curve_votes = 0
 
     def _fit_bend(self,off):
         # Compare the last ~0.5 m of yaw differences to nearby tangents.
@@ -1155,8 +1231,16 @@ class Navigator:
         return side
 
     def _grade(self,now):
+        if self.white_falsified:
+            self.reloc_reason = 'ALL_WHITE_FALSIFIED'
+            return 'LOST'
         if self._direction()=='SUSPECT' or self.gap or self.heading_conflict or self.relock_pending or self.good_nav<2 or self.seen<8:
             return 'LOST'
+        if self.anchored and self.path > 100.0:
+            _, d_prog = nearest(self.pose[:2], self.progress, back=30, ahead=80)
+            if d_prog > 480.0:
+                self.reloc_reason = 'PROGRESS_DIVERGE'
+                return 'LOST'
         if self.fixed():
             return 'HIGH'
         if self._localized(300):
@@ -1206,26 +1290,20 @@ class Navigator:
 
     def _permissions(self,now):
         n=self.nav
+        if n.window and n.allowed and n.recovery!=3:
+            # Rescue phase: lift all software clearance/border/rear/confidence gates.
+            self.pivot_denial=None
+            return dict(forward=True,left=True,right=True,turn_l=True,turn_r=True)
         pivot=self._pivot_clear(now)
         drive=n.front>230 and min(n.left,n.right)>=180 and now-self.last_block>=.12
-        # Keep vehicle center inside the mat and the next short roll clear.
         x,y=self.pose[:2]
         if min(x,y,6200-x,2000-y)<110:
             drive=False
-        if n.window and n.allowed and n.recovery!=3:
-            # Bound the next roll including overhang, pose uncertainty and braking.
-            margin=hypot(90,max(140,self.geo.start))+min(200.,self.error)+35
-            look=65 if self.confidence=='LOW' else 160
-            for yaw in (0.,-.4,.4):
-                end=self.pose[:2]+look*arrow(self.pose[2]+yaw)
-                for before,after in zip((x,y,6200-x,2000-y),
-                                        (*end,6200-end[0],2000-end[1])):
-                    if after<margin and after<before:
-                        drive=False
         if self.confidence=='LOST':
             drive=False
-            pivot=(pivot and self._prior(now) is not None and self.geo.calibrated and
-                   0<=now-self.last_frame<=.18 and self.blind_turn<26 and self.error<500)
+            cam_ok=(not self.geo.calibrated) or (0<=now-self.last_frame<=.18)
+            pivot=(pivot and self._prior(now) is not None and cam_ok and
+                   self.blind_turn<26 and self.error<500)
         if self.confidence in ('LOW','LOST') and self.weak_travel>=65:
             drive=pivot=False
         return dict(forward=drive,left=drive and n.left>=205,right=drive and n.right>=205,
@@ -1234,11 +1312,19 @@ class Navigator:
     def _map_offset(self, can_turn=True, permissions=None, now=0.):
         self.target = None
         self.map_reason = 'UNLOCALIZED'
-        if not self._localized(410. if self.confidence=='LOW' else 300.) or self.relock_pending or self.seen<8 or self.good_nav<2:
-            return None
-        j,dist = nearest(self.pose[:2],self.progress,16,40)
-        if dist>450 or j>=len(LINE)-10:
-            return None
+        in_rescue = bool(self.nav and self.nav.window and self.nav.allowed and self.nav.recovery != 3)
+        if in_rescue:
+            if not self.anchored or self.white_falsified:
+                return None
+            j,dist = nearest(self.pose[:2],self.progress,24,60)
+            if dist>650 or j>=len(LINE)-5:
+                return None
+        else:
+            if not self._localized(410. if self.confidence=='LOW' else 300.) or self.relock_pending or self.seen<8 or self.good_nav<2:
+                return None
+            j,dist = nearest(self.pose[:2],self.progress,16,40)
+            if dist>450 or j>=len(LINE)-10:
+                return None
         self.map_reason = 'NO_TARGET'
         options=[]
         # Recheck the locked target each cycle. The smallest feasible turn
@@ -1247,14 +1333,14 @@ class Navigator:
         if self.goal is not None and self.goal>j:
             candidates.insert(0,self.goal)
         for k in candidates:
-            if self.excluded.get(k,0)>now:
+            if not in_rescue and self.excluded.get(k,0)>now:
                 continue
             r,f=relative(self.pose,LINE[k])
             length=hypot(r,f)
             angle=atan2(r,f)
-            if not 105<=length<=505 or abs(angle)>3.11:
+            if not 105<=length<=(550 if in_rescue else 505) or abs(angle)>3.11:
                 continue
-            if min(*LINE[k],6200-LINE[k,0],2000-LINE[k,1])<105:
+            if not in_rescue and min(*LINE[k],6200-LINE[k,0],2000-LINE[k,1])<105:
                 continue
             if not can_turn and abs(angle)>(.16 if self.turning else .48):
                 self.map_reason = 'CLEARANCE'
@@ -1266,23 +1352,27 @@ class Navigator:
                 if not permissions[key]:
                     self.map_reason='CLEARANCE'
                     continue
-            ray=(LINE[k]-self.pose[:2])/length
-            if any(np.linalg.norm(v-ray*max(0,min(v@ray,length)))<130
-                   for t,p in self.echoes if now-t<.55 for v in [p-self.pose[:2]]):
-                self.map_reason='CLEARANCE'
-                continue
-            for o in self.clearance_points:
-                v=np.array([o['x'],o['y']])-self.pose[:2]
-                if np.linalg.norm(v-ray*max(0,min(v@ray,length)))<155:
-                    self.map_reason = 'CLEARANCE'
-                    break
-            else:
-                mismatch=abs(wrap(tangent(k)-self.pose[2]-angle))
-                if mismatch<1.65:
-                    options.append((abs(length-230)+80*abs(angle)+65*mismatch,k,angle))
-                    if k==self.goal:
-                        options=[options[-1]]
+            if not in_rescue:
+                ray=(LINE[k]-self.pose[:2])/length
+                if any(np.linalg.norm(v-ray*max(0,min(v@ray,length)))<130
+                       for t,p in self.echoes if now-t<.55 for v in [p-self.pose[:2]]):
+                    self.map_reason='CLEARANCE'
+                    continue
+                blocked_pt = False
+                for o in self.clearance_points:
+                    v=np.array([o['x'],o['y']])-self.pose[:2]
+                    if np.linalg.norm(v-ray*max(0,min(v@ray,length)))<155:
+                        self.map_reason = 'CLEARANCE'
+                        blocked_pt = True
                         break
+                if blocked_pt:
+                    continue
+            mismatch=abs(wrap(tangent(k)-self.pose[2]-angle))
+            if mismatch<(2.2 if in_rescue else 1.65):
+                options.append((abs(length-230)+80*abs(angle)+65*mismatch,k,angle))
+                if k==self.goal:
+                    options=[options[-1]]
+                    break
         if not options:
             self.goal=None
             return None
@@ -1425,15 +1515,15 @@ class Navigator:
         n=self.nav
         self.motion=self._permissions(now)
         self.motion.update(forward=False,left=False,right=False)
-        if (self.confidence not in ('HIGH','MEDIUM') or self._direction()!='FORWARD'
-                or self.gap or self.relock_pending or self.heading_conflict):
-            return 'CONFLICT',None
         # Progress may lag on a detour. Also protect the physical finish area.
         foot=body(self.pose,0,self.geo.lead)
         if (self.progress>=len(LINE)-45 or self.peak>=COURSE['length']-450
                 or np.linalg.norm(foot-LINE[-1])<350 or self.route_end
                 or (self.bar_ms is not None and 0<=n.ms-self.bar_ms<800)):
             return 'FINISH_GUARD',None
+        if (self.confidence not in ('HIGH','MEDIUM') or self._direction()!='FORWARD'
+                or self.gap or self.relock_pending or self.heading_conflict):
+            return 'CONFLICT',None
         if self.cross_heading is None:
             if n.mask!=255:
                 return 'CROSS_DONE',None
@@ -1472,17 +1562,9 @@ class Navigator:
     def _plan(self, now, preview):
         n=self.nav
         self.motion=self._permissions(now)
-        if not preview and now<self.settle_until:
-            return 'SETTLE',None
-        if not preview and self.segment is not None:
-            distance=self.path-self.segment
-            seg_limit=160 if self.s_start is not None else (110 if self.confidence=='HIGH' else 65)
-            yaw_limit=1.1 if self.s_start is not None else .89
-            if distance>=seg_limit or self.segment_yaw>=yaw_limit:
-                self.segment=self.goal=None
-                self.settle_until=now+.16
-                return 'SETTLE',None
         if n.recovery==3:
+            if not preview and now<self.settle_until:
+                return 'SETTLE',None
             self.motion.update(forward=False,left=False,right=False)
             if self.confidence not in ('HIGH','MEDIUM') or self.gap or not self.reverse_seen:
                 return 'CONFLICT',None
@@ -1500,134 +1582,68 @@ class Navigator:
                 return 'CLEARANCE',None
             self.target=xy(self.pose[:2]+220*arrow(self.turn_target))
             return 'REALIGN',self.turn_side*min(abs(delta),.78)
-        if not preview and self.budget.get('attempts',0)>self.last_attempt:
-            self.last_attempt=self.budget['attempts']
-            self.goal=None
-        if self.confidence in ('LOW','LOST') and self.weak_travel>=65:
-            return 'PROBE_LIMIT',None
-        if (self.loss_anchor and self.path-self.loss_anchor[0]>280 and
-                self.loss_anchor[1]>1. and
-                self._prior(now) is None and self.confidence!='HIGH' and
-                not (self.window is not None and self.last_action)):
-            return 'CONFLICT',None
-        if self._direction()=='SUSPECT' or self.heading_conflict:
-            return 'CONFLICT',None
-        if self.confidence=='LOST':
-            # No target coordinates from an invalid fix. Only try reacquiring
-            # within the last trusted corridor, toward its tangent.
-            if self._prior(now) is None or not self.geo.calibrated or not 0<=now-self.last_frame<=.18:
-                return 'UNLOCALIZED',None
-            if self.blind_turn>=26:
-                return 'PROBE_LIMIT',None
-            delta=wrap(tangent(self.progress)-self.pose[2])
-            preferred='turn_l' if delta<0 else 'turn_r'
-            if abs(delta)<.10 or not self.motion[preferred]:
-                return 'CLEARANCE',None
-            return 'SEARCH',clip(delta,min(14.,28.-self.blind_turn)*pi/180)
-        old=self.goal
+        if not preview and n.window and n.allowed:
+            # Rescue phase: no settle, segment brake, weak_travel, loss_anchor, conflict, or LOST veto.
+            if self.budget.get('attempts',0)>self.last_attempt:
+                self.last_attempt=self.budget['attempts']
+                self.goal=None
+            if ALLOW_S_SEARCH and 's_search' not in self.disabled:
+                if self.s_latch or self.white_falsified or self.map_no_hit_mm >= 380.0:
+                    self.s_latch = True
+                    return 'S_LATCH', None
+            angle=self._map_offset(True,self.motion,now)
+            if angle is not None:
+                return 'OK',angle
+            return 'S_LATCH',None
         angle=self._map_offset(self.motion['turn_l'] or self.motion['turn_r'],self.motion,now)
         if angle is not None:
-            if not self._consensus(now,angle):
-                self.goal=None
-                return 'CONFLICT',None
             return 'OK',angle
-        if old is not None:
-            self.excluded[old]=now+.4
-        if self.map_reason=='CLEARANCE':
-            if n.front<180 or min(n.left,n.right)<180:
-                return 'RANGE_WAIT',None
-            if not self.motion['turn_l'] and not self.motion['turn_r']:
-                return ('FRONT' if n.front<=230 else 'CLEARANCE'),None
-            # If every intercept is blocked, adjust once toward a downstream
-            # tangent on the clear side. Never turn away from the mapped course.
-            aim=LINE[min(len(LINE)-1,self.progress+22)]
-            r,f=relative(self.pose,aim)
-            delta=atan2(r,f)
-            turn='turn_r' if delta>0 else 'turn_l'
-            if abs(delta)>.28 and self.motion[turn] and n.scan<460:
-                self.target=xy(aim)
-                return 'ADJUST',clip(delta,.32)
         return self.map_reason,None
 
     def _s_bearing(self):
-        """Estimate heading angle (rad, +right) toward the track or mat interior."""
-        if not self.anchored:
+        """Estimate heading angle (rad, +right) toward the local track if anchored."""
+        if not self.anchored or self.white_falsified:
             return 0.0, None
-        x, y = self.pose[:2]
-        if x < 220 or x > 5980 or y < 220 or y > 1780:
-            center = np.array([clip(x - 3100., 2600.) + 3100., clip(y - 1000., 600.) + 1000.])
-            r, f = relative(self.pose, center)
-            return atan2(r, f), xy(center)
         j, dist = nearest(self.pose[:2], self.progress, back=40, ahead=120)
-        if dist > 600:
-            dists = np.linalg.norm(LINE - self.pose[:2], axis=1)
-            j = int(dists.argmin())
-            dist = float(dists[j])
+        if dist > 650:
+            return 0.0, None
         target_idx = j if dist > 250 else min(len(LINE) - 1, j + 15)
         pt = LINE[target_idx]
         r, f = relative(self.pose, pt)
         return atan2(r, f), xy(pt)
 
     def _s_search(self, now):
-        """Fallback S-wave search when primary MAP rescue fails to find a target."""
+        """Unrestricted fallback S-wave search during rescue: always produces motion."""
         n = self.nav
         if (not ALLOW_S_SEARCH or 's_search' in self.disabled
-                or not n or n.recovery == 3):
-            return None
-        if (not n.window or not n.allowed or n.mask or self.gap or self.relock_pending
-                or self.confidence not in ('HIGH','MEDIUM','LOW') or self._direction()!='FORWARD'):
-            return None
-        weak = self.confidence=='LOW'
-        if weak and (self._prior(now) is None or self.weak_travel>=65):
+                or not n or n.recovery == 3 or not n.window or not n.allowed):
             return None
         base_angle, target_pt = self._s_bearing()
         self.target = target_pt
-        if target_pt is None or not self._consensus(now,base_angle):
-            return None
-        # Reuse MAP clearance, including rear sweep and mat boundaries.
-        if abs(base_angle)>1.15 or not self.motion['forward']:
-            key='turn_r' if base_angle>0 else 'turn_l'
-            if abs(base_angle)<.16 or not self.motion[key]:
-                return None
-            ang=clip(base_angle,.85)
+        if target_pt is not None and abs(base_angle) > 1.15:
+            ang = clip(base_angle, .85)
             if self.pivot_origin is None:
-                self.pivot_origin=(now,self.raw[:2].copy())
-            self.turning=True
-            self.plan_angle=round(degrees(ang),1)
-            return 'MAP_TURN', VisionDecision(
-                speed_hint=14 if weak else 18,line_offset=round(degrees(ang)/2),source=MAP_TURN)
-        if self.turning:
-            self.settle_until=now+.12
-            return None
-        # Check the next short roll, not the whole route to a distant target.
-        ray=arrow(self.pose[2])
-        end=self.pose[:2]+160*ray
-        if min(*end,6200-end[0],2000-end[1])<110:
-            return None
-        def blocked(point,radius):
-            v=point-self.pose[:2]
-            return np.linalg.norm(v-ray*max(0.,min(v@ray,160.)))<radius
-        if (any(blocked(p,150) for t,p in self.echoes if now-t<.55) or
-                any(blocked(np.array([o['x'],o['y']]),175) for o in self.clearance_points)):
-            return None
+                self.pivot_origin = (now, self.raw[:2].copy())
+            self.turning = True
+            self.s_latch = True
+            self.s_interrupt_reason = None
+            self.plan_angle = round(degrees(ang), 1)
+            off = round(degrees(ang) / 2)
+            if off == 0:
+                off = 1 if ang >= 0 else -1
+            return 'MAP_TURN', VisionDecision(speed_hint=20, line_offset=off, source=MAP_TURN)
         if self.s_start is None:
             self.s_start = now
             self.s_sign = 1 if base_angle >= 0 else -1
         phase = 2 * pi * self.s_forward / 360.0
         raw_off = clip(110.0 * base_angle, 32.) + self.s_sign * 52.0 * sin(phase)
-        if n.left < 280:
-            raw_off += 25.0
-        if n.right < 280:
-            raw_off -= 25.0
-        raw_off = clip(raw_off, 62.0)
-        if not self.motion['left'] and raw_off < 0:
-            raw_off = 0.0
-        if not self.motion['right'] and raw_off > 0:
-            raw_off = 0.0
+        raw_off = clip(raw_off, 65.0)
+        self.s_latch = True
+        self.s_interrupt_reason = None
         self.pivot_origin = None
-        self.target = target_pt
+        self.turning = False
         self.plan_angle = round(degrees(clip(base_angle, 0.55)), 1)
-        return 'MAP', VisionDecision(speed_hint=14 if weak else 19, line_offset=round(raw_off), source=MAP_DRIVE)
+        return 'MAP', VisionDecision(speed_hint=20, line_offset=round(raw_off), source=MAP_DRIVE)
 
     def command(self,now):
         n = self.nav
@@ -1642,9 +1658,11 @@ class Navigator:
             self.scan_hint = None
         self.side_hint = self._side(now)
         why = 'LOCAL'
+        in_rescue = bool(n and n.window and n.allowed and n.recovery != 3)
+        nav_ok = bool(n and 0<=now-self.received<=(.35 if in_rescue else .15) and self.good_nav>=(1 if in_rescue else 2))
         if self.finished:
             why = 'STOP'
-        elif not n or not 0<=now-self.received<=.15 or self.good_nav<2:
+        elif not nav_ok:
             why = 'NO_NAV'
         elif self.mode not in ('live','full'):
             why = 'OBSERVE'
@@ -1662,7 +1680,7 @@ class Navigator:
             if delta is not None:
                 self.plan_angle=round(degrees(delta),1)
                 self.proposal='MAP_TURN'
-                cmd=VisionDecision(speed_hint=16,line_offset=round(degrees(delta)/2),source=MAP_TURN)
+                cmd=VisionDecision(speed_hint=20,line_offset=round(degrees(delta)/2),source=MAP_TURN)
         elif n.window and n.allowed:
             self.proposal='HOLD'
             self.stage='REPLAN'
@@ -1673,7 +1691,7 @@ class Navigator:
                 if angle is not None:
                     self.s_fail_since=self.s_start=None
                     self.plan_angle=round(degrees(angle),1)
-                    speed={'HIGH':19,'MEDIUM':16,'LOW':14,'LOST':13}[self.confidence]
+                    speed=21 if self.confidence=='HIGH' else 20
                     if abs(angle)>(.16 if self.turning else .48) or why in ('ADJUST','SEARCH','REALIGN'):
                         if self.pivot_origin is None:
                             self.pivot_origin=(now,self.raw[:2].copy())
@@ -1682,29 +1700,21 @@ class Navigator:
                         self.stage='TURN' if why=='OK' else why
                         if why=='REALIGN':
                             speed=18
-                        elif n.front<260 or why!='OK':
-                            speed=min(speed,15)
-                        cmd=VisionDecision(speed_hint=speed,line_offset=round(clip(degrees(angle)/2,83)),source=MAP_TURN)
-                    elif self.turning:
-                        self.turning=False
-                        self.settle_until=now+.12
-                        self.goal=None
-                        why='SETTLE'
+                        off=round(clip(degrees(angle)/2,83))
+                        if off==0:
+                            off=1 if angle>=0 else -1
+                        cmd=VisionDecision(speed_hint=speed,line_offset=off,source=MAP_TURN)
                     else:
+                        self.turning=False
                         self.pivot_origin=None
                         self.proposal='MAP'
                         self.stage='DRIVE'
                         cmd=VisionDecision(speed_hint=speed,line_offset=round(clip(145*angle,100)),source=MAP_DRIVE)
-                elif why in ('NO_TARGET','CLEARANCE','UNLOCALIZED','FRONT') and n.recovery!=3:
-                    if self.s_fail_since is None:
-                        self.s_fail_since=now
-                    if now-self.s_fail_since>=S_SEARCH_DELAY:
-                        fb=self._s_search(now)
-                        if fb is not None:
-                            self.proposal,cmd=fb
-                            self.stage=why='S_SEARCH'
-                elif why != 'SETTLE':
-                    self.s_fail_since=None
+                elif n.recovery!=3:
+                    fb = self._s_search(now)
+                    if fb is not None:
+                        self.proposal, cmd = fb
+                        self.stage = why = 'S_SEARCH'
             if self.proposal=='HOLD' and why!='NO_TARGET':
                 self.stage='WAIT'
         elif self.window is not None and (n.phase==VERIFY or n.mask):
@@ -1747,6 +1757,10 @@ class Navigator:
                 permissions=dict(self.motion) if valid else {},side_basis=self.side_basis,
                 plan_angle=self.plan_angle if valid else None,actual=actual,budget=budget,
                 last_action=self.last_action,
+                pred_line_hit=self.pred_line_hit,actual_line_hit=self.actual_line_hit,
+                white_miss_mm=round(self.white_miss_mm,1),white_falsified=self.white_falsified,
+                reloc_reason=self.reloc_reason,s_latch=self.s_latch,
+                s_interrupt_reason=self.s_interrupt_reason,map_no_hit_mm=round(self.map_no_hit_mm,1),
                 plan=[xy(self.pose),self.target] if valid and self.target else [],
                 projected=self.projected,finish_hint=bool(n and self.bar_ms is not None and 0<=n.ms-self.bar_ms<800),
                 localized=bool(valid and self.fixed()),relocks=self.relocks,bad_nav=self.bad_nav,

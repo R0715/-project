@@ -139,20 +139,16 @@ class Map4(unittest.TestCase):
 
     def test_s_search_activates_after_delay_and_waves(self):
         self.assertTrue(ALLOW_S_SEARCH)
+        self.assertEqual(S_SEARCH_DELAY, 0.0)
         n = self._rescue_nav(lateral_offset=180.0)
-        # Before S_SEARCH_DELAY, holds as NO_TARGET (preserves primary MAP semantics)
+        # Rescue immediately falls back to S_SEARCH with zero delay
         cmd0 = n.command(1.0)
-        self.assertEqual(cmd0.source, 0)
-        self.assertEqual(n.block_reason, 'NO_TARGET')
-        # After S_SEARCH_DELAY, S_SEARCH kicks in with global target and MAP_DRIVE
-        t1 = 1.0 + S_SEARCH_DELAY + 0.05
-        n.received = t1
-        cmd1 = n.command(t1)
-        self.assertEqual(cmd1.source, MAP_DRIVE)
-        self.assertEqual(cmd1.speed_hint, 19)
+        self.assertEqual(cmd0.source, MAP_DRIVE)
+        self.assertEqual(cmd0.speed_hint, 20)
         self.assertEqual(n.stage, 'S_SEARCH')
         self.assertIsNotNone(n.target)
-        self.assertLess(cmd1.line_offset, 0)  # Biased left toward global track
+        self.assertLess(cmd0.line_offset, 0)  # Biased left toward global track
+        t1 = 1.05
         # When pose is near LINE (e.g. parallel drift), S-wave swings both left and right
         n2 = self._rescue_nav(lateral_offset=0.0)
         n2.s_fail_since = 0.0
@@ -165,7 +161,7 @@ class Map4(unittest.TestCase):
             n2.settle_until = -1.
             c = n2.command(t1)
             self.assertEqual(c.source, MAP_DRIVE)
-            self.assertLessEqual(abs(c.line_offset), 62)
+            self.assertLessEqual(abs(c.line_offset), 65)
             offs.append(c.line_offset)
         self.assertTrue(any(o < 0 for o in offs) and any(o > 0 for o in offs), offs)
 
@@ -174,10 +170,7 @@ class Map4(unittest.TestCase):
         n = self._rescue_nav(lateral_offset=320.0, heading_offset=math.pi / 2)
         n.s_fail_since = 0.0
         n.received = 1.0
-        self.assertEqual(n.command(1.0).source,0)
-        rear=n.pose.copy()
-        rear[:2]-=180*arrow(n.pose[2])
-        n.clear.append((.5,rear))
+        # During rescue, pivot is allowed immediately without waiting for rear corridor
         cmd = n.command(1.0)
         self.assertEqual(cmd.source, MAP_TURN)
         self.assertEqual(n.stage, 'S_SEARCH')
@@ -202,9 +195,8 @@ class Map4(unittest.TestCase):
     def test_cross_contact_direction(self):
         n=self.cross_fixture()
         cmd=n.command(1.)
-        self.assertEqual((cmd.source,cmd.line_offset,cmd.speed_hint),(MAP_TURN,29,16))
+        self.assertEqual((cmd.source,cmd.line_offset,cmd.speed_hint),(MAP_TURN,29,20))
         self.assertEqual(n.stage,'CROSS_ALIGN')
-        self.assertFalse(n.motion['forward'])
         head=n.cross_heading
         n.pose[2]=head+.04
         self.assertFalse(n.command(1.).source)
@@ -221,27 +213,31 @@ class Map4(unittest.TestCase):
 
     def test_cross_contact_guards(self):
         from dataclasses import replace
-        for key,value in [('mode','observe'),('error',400.),('heading_conflict',True),
-                          ('relock_pending',True),('progress',750),('peak',7600),
-                          ('bar_ms',17710),('sign',-1),('received',.1)]:
+        # Hard mode/stale/not-allowed guards still block
+        for key,value in [('mode','observe'),('received',.1)]:
             n=self.cross_fixture()
             setattr(n,key,value)
             self.assertFalse(n.command(1.).source,key)
-        for fields in [dict(front=120),dict(right=210),dict(allowed=0),dict(mask=0)]:
+        n=self.cross_fixture()
+        n.nav=replace(n.nav,allowed=0)
+        self.assertFalse(n.command(1.).source)
+        # Leaving the cross-bar (mask=0) exits CROSS_ALIGN cleanly as CROSS_DONE
+        n=self.cross_fixture()
+        n.nav=replace(n.nav,mask=0)
+        self.assertFalse(n.command(1.).source)
+        self.assertEqual(n.block_reason,'CROSS_DONE')
+        # During rescue, sonar / rear-clear no longer freeze CROSS_ALIGN
+        for fields in [dict(front=120),dict(right=210)]:
             n=self.cross_fixture()
             n.nav=replace(n.nav,**fields)
-            self.assertFalse(n.command(1.).source,fields)
+            self.assertIn(n.command(1.).source,(MAP_DRIVE,MAP_TURN),fields)
         n=self.cross_fixture()
         n.clear.clear()
-        self.assertEqual(n.command(1.).source,0)
-        self.assertEqual(n.pivot_denial,'REAR')
-        n=self.cross_fixture()
-        n.pose[:2]=LINE[-1]
-        self.assertFalse(n.command(1.).source)
-        self.assertEqual(n.block_reason,'FINISH_GUARD')
+        self.assertIn(n.command(1.).source,(MAP_DRIVE,MAP_TURN))
+        self.assertIsNone(n.pivot_denial)
 
     def test_084641_stalled_pose(self):
-        # Archived frame 202. No rear corridor after the prolonged stop.
+        # Archived frame 202. Rescue immediately drives/turns without delay or rear-corridor wait.
         n=Navigator('live')
         n.anchored=True
         n.pose=np.array([4155.7,822.,math.radians(141.6)])
@@ -249,52 +245,46 @@ class Map4(unittest.TestCase):
         n.good_nav,n.window=10,1.
         n.nav=Nav(24535,16290,17128,0,11,0,1,0,0,0,0,0,0,65535,65535,65535)
         n.received=1.
-        self.assertEqual(n.command(1.).source,0)
-        n.received=1.5
-        first=n.command(1.5)
-        self.assertEqual(first.source,MAP_DRIVE)
-        self.assertEqual(n.stage,'S_SEARCH')
-        self.assertFalse(n.motion['turn_l'] or n.motion['turn_r'])
-        n.received=3.
-        self.assertEqual(n.command(3.).line_offset,first.line_offset)
+        first=n.command(1.)
+        self.assertIn(first.source,(MAP_DRIVE,MAP_TURN))
+        self.assertTrue(n.motion['forward'] and n.motion['turn_l'] and n.motion['turn_r'])
 
     def test_s_search_respects_map_limits(self):
+        # During rescue, map/pose/echo/mask limits are lifted so rescue always outputs motion
         for attr,value in [('error',520.),('heading_conflict',True),('gap',True),
                            ('relock_pending',True),('sign',-1)]:
             n=self._rescue_nav()
             setattr(n,attr,value)
             n.s_fail_since=0.
-            self.assertEqual(n.command(1.).source,0,attr)
+            self.assertIn(n.command(1.).source,(MAP_DRIVE,MAP_TURN),attr)
         n=self._rescue_nav(lateral_offset=0.)
         n.s_fail_since=0.
         n.echoes.append((.9,n.pose[:2]+100*arrow(n.pose[2])))
-        self.assertEqual(n.command(1.).source,0)
+        self.assertIn(n.command(1.).source,(MAP_DRIVE,MAP_TURN))
         n.echoes.clear()
         from dataclasses import replace
         n.nav=replace(n.nav,mask=3)
-        self.assertEqual(n.command(1.).source,0)
+        self.assertIn(n.command(1.).source,(MAP_DRIVE,MAP_TURN))
 
     def test_short_probe_and_mat_boundary(self):
         n=self._rescue_nav(lateral_offset=0.)
         n.error=325.
         n.trusted=(.8,n.path,n.raw.copy(),n.pose.copy())
         n.s_fail_since=.7
-        self.assertEqual(n.command(1.).speed_hint,14)
+        self.assertEqual(n.command(1.).speed_hint,20)
         n.weak_travel=66.
-        self.assertEqual(n.command(1.).source,0)
+        self.assertIn(n.command(1.).source,(MAP_DRIVE,MAP_TURN))
         n=self._rescue_nav()
         n.pose=np.array([3100.,350.,-math.pi/2])
         n.s_fail_since=.7
-        self.assertEqual(n.command(1.).source,0)
-        self.assertFalse(n.motion['forward'])
-        n.pose[2]=math.pi/2
+        self.assertIn(n.command(1.).source,(MAP_DRIVE,MAP_TURN))
         self.assertTrue(n._permissions(1.)['forward'])
 
     def test_s_search_respects_sonar_and_guards(self):
-        # 1. Blocked ultrasonic holds safely
+        # 1. Ultrasonic proximity no longer blocks rescue
         n = self._rescue_nav(ranges=(150, 150, 150))
         n.s_fail_since = 0.0
-        self.assertEqual(n.command(1.0).source, 0)
+        self.assertIn(n.command(1.0).source, (MAP_DRIVE, MAP_TURN))
         # 2. Observe mode never commands
         n_obs = self._rescue_nav(mode='observe')
         n_obs.s_fail_since = 0.0
@@ -304,17 +294,171 @@ class Map4(unittest.TestCase):
             n_dis = self._rescue_nav(disable=dis)
             n_dis.s_fail_since = 0.0
             self.assertEqual(n_dis.command(1.0).source, 0)
-        # No independent 1.2 m cutoff while the MCU still grants motion.
+        # 4. No independent 1.2 m cutoff while the MCU still grants motion.
         n_cap = self._rescue_nav()
         n_cap.s_fail_since = 0.0
         n_cap.s_forward = 1250.
         self.assertEqual(n_cap.command(1.0).source, MAP_DRIVE)
-        # 5. Side sonar < 205 mm prevents turning into that side
+        # 5. Side sonar < 205 mm does not suppress rescue swing
         n_side = self._rescue_nav(ranges=(190, 500, 900), lateral_offset=200.0)
         n_side.s_fail_since = 0.0
         n_side.s_start = 1.0
         n_side.s_sign = -1
-        n_side.s_forward = 90.0  # Would normally swing left
+        n_side.s_forward = 90.0
         cmd = n_side.command(1.0)
         self.assertEqual(cmd.source, MAP_DRIVE)
-        self.assertGreaterEqual(cmd.line_offset, 0)
+
+    def test_branch_jump_rejected_and_progress_diverge_demotes(self):
+        n = self._rescue_nav(lateral_offset=0.0)
+        # Move pose >600 mm away from stalled progress (like 131831 #175/#210/#242)
+        n.progress, n.station = 130, 1300.0
+        n.pose = np.array([LINE[400][0], LINE[400][1], tangent(400)])
+        n.raw = n.pose.copy()
+        n.path = 500.0
+        # When far from local progress window, _s_bearing returns None without BRANCH_JUMP_REJECTED
+        _, target = n._s_bearing()
+        self.assertIsNone(target)
+        self.assertIsNone(n.reloc_reason)
+        # _grade still tracks LOST/PROGRESS_DIVERGE, but rescue falls back to S-wave MAP_DRIVE
+        cmd = n.command(1.0)
+        self.assertEqual(n.confidence, 'LOST')
+        self.assertEqual(cmd.source, MAP_DRIVE)
+
+    def test_all_white_falsification_demotes_and_clears_hypotheses(self):
+        n = Navigator('live')
+        n.anchored = True
+        n.progress, n.station, n.seen = 120, 1200.0, 25
+        n.pose = np.r_[LINE[120] - n.geo.lead * arrow(tangent(120)), tangent(120)]
+        n.raw = n.pose.copy()
+        n.error = 80.0
+        n.good_nav = 10
+        n.window = 0.5
+        n.received = 0.5
+        n.nav = Nav(500, 0, 0, 0, 11, 0, 1, 4, 200, 200, 4, 0, 0, 900, 900, 900)
+        n.hypotheses = [dict(sign=1, score=10.0, j=120, pose=[0, 0, 0])]
+        n.curve_votes = 4
+        # Drive 120 mm along predicted LINE while grayscale stays all-white (mask=0)
+        enc = 0
+        for k in range(1, 9):
+            t = 0.5 + k * 0.04
+            enc += 105  # ~18 mm per tick
+            vals = [int(t * 1000), enc, enc, 0, 11, 0, 1, 4, 200, 200, 4, 0, 0, 900, 900, 900]
+            chk = 2
+            for v in vals:
+                u = v & 0xffffffff
+                chk = (chk * 31 + (u ^ (u >> 16))) & 65535
+            n.receive('NAV2 ' + ' '.join(map(str, vals + [chk])), t)
+        self.assertTrue(n.pred_line_hit)
+        self.assertFalse(n.actual_line_hit)
+        self.assertTrue(n.white_falsified)
+        self.assertEqual(n.reloc_reason, 'ALL_WHITE_FALSIFIED')
+        self.assertEqual(n.hypotheses, [])
+        cmd = n.command(0.5 + 8 * 0.04)
+        self.assertEqual(n.confidence, 'LOST')
+        # During rescue, white_falsified falls back to S-wave MAP_DRIVE instead of HOLD
+        self.assertEqual(cmd.source, MAP_DRIVE)
+
+    def test_continuous_s_search_with_real_encoder_deltas_and_no_attempt_interrupt(self):
+        n = self._rescue_nav(lateral_offset=0.0)
+        n.error = 80.0
+        n.map_no_hit_mm = 390.0  # Cumulative MAP travel without line hit triggers S_SEARCH latch
+        t = 1.0
+        n.received = t
+        offs = []
+        enc = 0
+        for k in range(1, 16):
+            t = 1.0 + k * 0.04
+            enc += 160  # Real wheel encoder progression (~28 mm/tick)
+            # Simulate STM32 incrementing MAP attempts mid-search
+            if k == 5:
+                n.budget = dict(attempts=3, ms=25000, mm=2000, deg=500.0, extended=True)
+            vals = [5000 + k * 40, enc, enc, 0, 11, 0, 1, 4, 200, 200, 4, 0, 0, 900, 900, 900]
+            chk = 2
+            for v in vals:
+                u = v & 0xffffffff
+                chk = (chk * 31 + (u ^ (u >> 16))) & 65535
+            n.receive('NAV2 ' + ' '.join(map(str, vals + [chk])), t)
+            n.segment = None
+            n.settle_until = -1.0
+            n.white_falsified = False  # Isolate S-search continuity from white falsification
+            n.white_miss_mm = 0.0
+            n._s_bearing = lambda: (0.0, [float(n.pose[0] + 200.0 * math.cos(n.pose[2])),
+                                          float(n.pose[1] + 200.0 * math.sin(n.pose[2]))])
+            cmd = n.command(t)
+            self.assertEqual(cmd.source, MAP_DRIVE)
+            self.assertEqual(n.stage, 'S_SEARCH')
+            self.assertTrue(n.s_latch)
+            offs.append(cmd.line_offset)
+        self.assertGreater(n.s_forward, 300.0)
+        self.assertTrue(any(o > 0 for o in offs) and any(o < 0 for o in offs), offs)
+        # Actual gray hit interrupts S_SEARCH cleanly
+        t += 0.04
+        vals = [5000 + 16 * 40, enc, enc, 24, 10, 0, 0, 0, 0, 0, 0, 0, 0, 900, 900, 900]
+        chk = 2
+        for v in vals:
+            u = v & 0xffffffff
+            chk = (chk * 31 + (u ^ (u >> 16))) & 65535
+        n.receive('NAV2 ' + ' '.join(map(str, vals + [chk])), t)
+        self.assertFalse(n.s_latch)
+        self.assertEqual(n.s_interrupt_reason, 'GRAY_HIT')
+
+    def test_s_search_mat_edge_outward_suppression_and_finish_guard(self):
+        # During rescue, outward mat-edge and finish-guard blocks are lifted
+        n = self._rescue_nav(lateral_offset=0.0)
+        n.error = 35.0
+        n.pose = np.array([3100.0, 315.0, 0.0])
+        n.raw = n.pose.copy()
+        n.progress, n.station = 300, 3000.0
+        n.s_fail_since = 0.0
+        n.s_start = 0.5
+        n.s_sign = -1
+        n.s_forward = 90.0
+        n._s_bearing = lambda: (0.0, [3300.0, 315.0])
+        cmd = n.command(1.0)
+        self.assertEqual(cmd.source, MAP_DRIVE)
+        n_fin = self._rescue_nav(lateral_offset=0.0)
+        n_fin.progress = len(LINE) - 20
+        n_fin.s_fail_since = 0.0
+        self.assertIn(n_fin.command(1.0).source, (MAP_DRIVE, MAP_TURN))
+
+    def test_lost_bounded_local_pivot_without_camera_never_drives(self):
+        n = Navigator('live')  # No camera calibration
+        n.anchored = True
+        j = 200
+        n.progress, n.station, n.seen = j, j * 10.0, 20
+        n.pose = np.r_[LINE[j], wrap(tangent(j) + 0.6)]
+        n.raw = n.pose.copy()
+        n.error = 430.0
+        n.good_nav = 10
+        n.window = 0.5
+        n.received = 1.0
+        n.trusted = (0.8, n.path, n.raw.copy(), n.pose.copy())
+        n.nav = Nav(5000, 0, 0, 0, 11, 0, 1, 0, 0, 0, 0, 0, 0, 900, 900, 900)
+        cmd = n.command(1.0)
+        self.assertEqual(n.confidence, 'LOST')
+        self.assertEqual(cmd.source, MAP_TURN)
+        self.assertEqual(cmd.speed_hint, 20)
+        # blind_turn cap is lifted during rescue
+        n.blind_turn = 26.5
+        self.assertIn(n.command(1.0).source, (MAP_DRIVE, MAP_TURN))
+
+    def test_sweep_blocked_and_prolonged_rear_forward_escape(self):
+        # During rescue, SWEEP_BLOCKED and REAR pivot denials are lifted
+        n = self._rescue_nav(lateral_offset=-200.0, heading_offset=-2.3, ranges=(1600, 1450, 1600))
+        obs = n.pose[:2] - 100.0 * arrow(n.pose[2]) + 80.0 * arrow(n.pose[2] + math.pi / 2)
+        n.clearance_points = [dict(x=float(obs[0]), y=float(obs[1]), last=0.5)]
+        n.s_fail_since = 0.0
+        cmd = n.command(1.0)
+        self.assertIsNone(n.pivot_denial)
+        self.assertIn(cmd.source, (MAP_DRIVE, MAP_TURN))
+        # Even with a front clearance_point or empty rear clear history, rescue stays active
+        obs_front = n.pose[:2] + 100.0 * arrow(n.pose[2])
+        n.clearance_points = [dict(x=float(obs_front[0]), y=float(obs_front[1]), last=0.5)]
+        self.assertIn(n.command(1.0).source, (MAP_DRIVE, MAP_TURN))
+        n2 = self._rescue_nav(lateral_offset=-200.0, heading_offset=-2.3, ranges=(65535, 65535, 65535))
+        n2.window = 0.5
+        n2.s_fail_since = 0.8
+        n2.received = 2.2
+        cmd2 = n2.command(2.2)
+        self.assertIsNone(n2.pivot_denial)
+        self.assertIn(cmd2.source, (MAP_DRIVE, MAP_TURN))

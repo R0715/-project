@@ -198,13 +198,13 @@ static void test_distance(void)
     assert(r.a.phase == AVOID_REJOIN);
 }
 
-/* Model the 19.55 s track log: a candidate entered VERIFY near the 900 mm
+/* Model the 19.55 s track log: a candidate entered VERIFY near the 1500 mm
  * search limit and the stripe reached CH6-7. Intermediate frames are synthetic. */
 static Run late_stripe(int side, uint8_t mask)
 {
     Run r = verifying(AVOID_REJOIN, side);
-    r.a.check.search_left = r.left - 888;
-    r.a.check.search_right = r.right - 888;
+    r.a.check.search_left = r.left - 1488;
+    r.a.check.search_right = r.right - 1488;
     for (int i = 0; i < 24; ++i) tick(&r, 0x18, 1);
     for (int i = 0; i < 5; ++i) tick(&r, mask, 1);
     const AvoidanceCommand cmd = tick(&r, mask, 1);
@@ -231,11 +231,11 @@ static void test_late_stripe(void)
         tick(&r, mask, 0);
         assert(r.a.phase == AVOID_REJOIN && r.a.check.grace);
         const uint32_t granted = r.a.check.grace_ms;
-        for (int i = 0; i < 160 && r.a.phase == AVOID_REJOIN; ++i) tick(&r, 0, 1);
+        for (int i = 0; i < 260 && r.a.phase == AVOID_REJOIN; ++i) tick(&r, 0, 1);
         assert(r.a.phase == AVOID_RESCUE && r.a.check.grace_ms == granted);
         assert(tick(&r, 0, 0).action == AVOID_REQUEST_VISION);
-        assert(sample(&r, 0, 0, 0, 5000, 900).action == AVOID_BRAKE);
-        assert(r.a.phase == AVOID_STOPPED && r.a.fault == AVOID_LINE_TIMEOUT);
+        assert(sample(&r, 0, 0, 0, 5000, 900).action == AVOID_REQUEST_VISION);
+        assert(r.a.phase == AVOID_RESCUE && r.a.fault == AVOID_NO_FAULT);
     }
     const uint8_t invalid[] = {0, 0x58, 0x3c, 0x80, 0x06};
     for (unsigned i = 0; i < sizeof invalid; ++i) {
@@ -380,8 +380,8 @@ static void test_last_alignment(void)
     Run r = start(AVOID_REJOIN, -1);
     r.a.check.grace = true;
     r.a.check.grace_ms = 1;
-    r.a.check.grace_left = r.left - 134;
-    r.a.check.grace_right = r.right - 134;
+    r.a.check.grace_left = r.left - 234;
+    r.a.check.grace_right = r.right - 234;
     tick(&r, 0x60, 1);
     tick(&r, 0x60, 1);
     assert(r.a.phase == AVOID_ALIGN);
@@ -413,14 +413,14 @@ static void test_grace_and_rescue_bounds(void)
     aligning.a.align_stage = 1;
     aligning.a.check.search = AVOID_REJOIN;
     aligning.a.check.search_ms = 10;
-    aligning.a.check.search_left = aligning.left - 910;
-    aligning.a.check.search_right = aligning.right - 910;
+    aligning.a.check.search_left = aligning.left - 1510;
+    aligning.a.check.search_right = aligning.right - 1510;
     assert(tick(&aligning, 0, 0).action == AVOID_DRIVE);
     assert(aligning.a.phase == AVOID_ALIGN && !aligning.a.check.grace);
 
     Run r = start(AVOID_REJOIN, 1);
-    r.a.entry_left_mm = r.left - 898;
-    r.a.entry_right_mm = r.right - 898;
+    r.a.entry_left_mm = r.left - 1498;
+    r.a.entry_right_mm = r.right - 1498;
     tick(&r, 0x18, 1);
     tick(&r, 0x18, 1);
     assert(r.a.check.grace && r.a.phase == AVOID_REJOIN);
@@ -432,7 +432,7 @@ static void test_grace_and_rescue_bounds(void)
     assert(late.a.phase == AVOID_FOLLOW);
 
     /* Repeated brief centered hits never restart the clock. */
-    for (int i = 0; i < 240; ++i) {
+    for (int i = 0; i < 360; ++i) {
         tick(&r, i%3 ? 0x18 : 0, 0);
         assert(r.a.check.grace_ms == granted);
     }
@@ -445,30 +445,30 @@ static void test_grace_and_rescue_bounds(void)
     assert(end.a.phase == AVOID_VERIFY);
     Run failed = end;
     tick(&failed, 0x55, 0);
-    assert(failed.a.phase == AVOID_STOPPED);
+    assert(failed.a.phase == AVOID_RESCUE && failed.a.fault == AVOID_NO_FAULT);
     for (int i = 0; i < 45 && end.a.phase == AVOID_VERIFY; ++i) tick(&end, 0x18, 1);
     assert(end.a.phase == AVOID_FOLLOW);
 
-    /* Split strokes cannot buy 150 mm. */
+    /* Split strokes cannot buy 250 mm, and rescue requests vision immediately without blanking brake. */
     r = start(AVOID_REJOIN, -1);
-    r.a.entry_left_mm = r.left - 899;
-    r.a.entry_right_mm = r.right - 899;
+    r.a.entry_left_mm = r.left - 1499;
+    r.a.entry_right_mm = r.right - 1499;
     tick(&r, 0x55, 1);
     assert(r.a.phase == AVOID_RESCUE && !r.a.check.grace);
-    for (int i = 0; i < 8; ++i) assert(tick(&r, 0, 0).action == AVOID_BRAKE);
-    assert(tick(&r, 0, 0).action == AVOID_REQUEST_VISION);
+    assert(tick(&r, 0x55, 0).action == AVOID_REQUEST_VISION);
+    for (int i = 0; i < 8; ++i) assert(tick(&r, 0, 0).action == AVOID_REQUEST_VISION);
     assert(tick(&r, 0x03, 0).action == AVOID_BRAKE);
     assert(tick(&r, 0xc0, 0).action == AVOID_BRAKE);
     const AvoidanceCommand turn = tick(&r, 0xc0, 0);
     assert(turn.action == AVOID_DRIVE && turn.left_pwm > turn.right_pwm);
 
-    /* The original nine-second limit works independently of odometry. */
+    /* Nine-second REJOIN limit still enters RESCUE, where sonar restrictions are lifted. */
     r = start(AVOID_REJOIN, 1);
     r.now = r.a.phase_ms + 8995;
     assert(tick(&r, 0, 0).action == AVOID_BRAKE && r.a.phase == AVOID_RESCUE);
     assert(sample(&r, 0, 0, 0, 5, 130).action == AVOID_REQUEST_VISION && r.a.phase == AVOID_RESCUE);
-    assert(!rescue_permitted(&r.a, 0, false) && !rescue_permitted(&r.a, 1, true));
-    assert(sample(&r, 0, 0, 0, 5, 80).action == AVOID_BRAKE && r.a.phase == AVOID_STOPPED);
+    assert(rescue_permitted(&r.a, 0, false) && rescue_permitted(&r.a, 1, true));
+    assert(sample(&r, 0, 0, 0, 5, 80).action == AVOID_REQUEST_VISION && r.a.phase == AVOID_RESCUE);
 }
 
 static Run pivoting(int side)
@@ -514,7 +514,7 @@ static void test_steep_crossing(void)
     r.a.rescue_left=r.left; r.a.rescue_right=r.right;
     for(int i=0;i<4;i++) sample(&r,0,0,0,5,192);
     r.a.ranges[0].raw_mm=205;
-    assert(!rescue_permitted(&r.a,0,false) && !rescue_permitted(&r.a,-1,true));
+    assert(rescue_permitted(&r.a,0,false) && rescue_permitted(&r.a,-1,true));
     assert(rescue_permitted(&r.a,1,true));
 }
 
@@ -627,6 +627,66 @@ static void test_early_pass(void)
     }
 }
 
+/* Reproduce 131831 11.317->11.357 (00111000->00001111 post-brake coast shift):
+ * allow a brief post-brake 4-bit contiguous shift to steer back and narrow
+ * to <=3 bits before OK, while rejecting calligraphy, >=5 bits, split, brief
+ * touches, and persistent wide dark patches without resetting total budget. */
+static void test_post_brake_wide_shift(void)
+{
+    for (int side = -1; side <= 1; side += 2) {
+        for (int dir = -1; dir <= 1; dir += 2) {
+            /* 00111000 (0x1c) -> 00001111 (0xf0) for right shift, mirrored for left. */
+            const uint8_t enter_mask = dir > 0 ? 0x1c : 0x38;
+            const uint8_t wide_mask = dir > 0 ? 0xf0 : 0x0f;
+            const uint8_t narrow_mask = dir > 0 ? 0x60 : 0x06;
+            Run r = start(AVOID_REJOIN, side);
+            for (int k = 0; k < 5; ++k) tick(&r, enter_mask, 0);
+            assert(r.a.phase == AVOID_VERIFY);
+            const uint32_t search_ms = r.a.check.search_ms;
+            /* Brake settle (45 ms) with wheel coasting obliquely onto 4-bit edge. */
+            for (int k = 0; k < 7; ++k) sample(&r, enter_mask, 0, 1, 5, 900);
+            assert(sample(&r, wide_mask, 0, 1, 5, 900).action == AVOID_BRAKE);
+            assert(r.a.phase == AVOID_VERIFY && r.a.check.travel_twice == 0);
+            /* First post-brake tick (LR_MM=0,1): must steer toward shifted stripe, not MASK-reject. */
+            AvoidanceCommand cmd = sample(&r, wide_mask, 0, 1, 5, 900);
+            assert(r.a.phase == AVOID_VERIFY && cmd.action == AVOID_DRIVE);
+            assert(r.a.check.correcting && r.a.check.wide_shift);
+            assert((cmd.left_pwm - cmd.right_pwm) * dir > 0);
+            assert(r.a.side == side && r.a.check.search_ms == search_ms);
+
+            /* Brief touch disappearing to white during wide shift -> immediate LOST reject. */
+            Run brief = r;
+            assert(tick(&brief, 0, 1).action == AVOID_BRAKE && brief.a.phase == AVOID_REJOIN);
+            assert(!strcmp(brief.a.check.verify_exit, "LOST"));
+            assert(brief.a.phase_ms == search_ms && brief.a.side == side);
+
+            /* Persistent 4-bit calligraphy/wide dark (>140 ms or >18 mm) -> MASK reject. */
+            Run wide_time = r, wide_dist = r, five_bit = r, split = r;
+            for (int k = 0; k < 32 && wide_time.a.phase == AVOID_VERIFY; ++k)
+                tick(&wide_time, wide_mask, 0);
+            assert(wide_time.a.phase == AVOID_REJOIN && !strcmp(wide_time.a.check.verify_exit, "MASK"));
+            for (int k = 0; k < 20 && wide_dist.a.phase == AVOID_VERIFY; ++k)
+                tick(&wide_dist, wide_mask, 1);
+            assert(wide_dist.a.phase == AVOID_REJOIN && !strcmp(wide_dist.a.check.verify_exit, "MASK"));
+            assert(tick(&five_bit, dir > 0 ? 0xf8 : 0x1f, 1).action == AVOID_BRAKE);
+            assert(five_bit.a.phase == AVOID_REJOIN && !strcmp(five_bit.a.check.verify_exit, "MASK"));
+            assert(tick(&split, 0xd8, 1).action == AVOID_BRAKE);
+            assert(split.a.phase == AVOID_REJOIN && !strcmp(split.a.check.verify_exit, "SPLIT"));
+
+            /* Valid recovery: steers back, narrows to <=3 bits, centers, rolls to OK. */
+            for (int k = 0; k < 4; ++k) sample(&r, wide_mask, 1 + dir, 1 - dir, 5, 900);
+            for (int k = 0; k < 6; ++k) sample(&r, narrow_mask, 1 + dir, 1 - dir, 5, 900);
+            for (int k = 0; k < 42 && r.a.phase == AVOID_VERIFY; ++k) tick(&r, 0x18, 1);
+            assert(r.a.phase == AVOID_FOLLOW && r.a.post_bypass && r.a.side == side);
+            assert(!strcmp(r.a.check.verify_exit, "OK"));
+        }
+    }
+    /* Early PASS must never accept 4-bit masks during VERIFY. */
+    Run pass = verifying(AVOID_PASS, 1);
+    assert(tick(&pass, 0xf0, 1).action == AVOID_BRAKE && pass.a.phase == AVOID_PASS);
+    assert(!strcmp(pass.a.check.verify_exit, "MASK"));
+}
+
 int main(void)
 {
     test_early_pass();
@@ -644,5 +704,6 @@ int main(void)
     test_opposite_edge();
     test_directional_alignment();
     test_transverse();
+    test_post_brake_wide_shift();
     return 0;
 }

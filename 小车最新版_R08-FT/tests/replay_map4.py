@@ -66,8 +66,8 @@ def replay(file,calibration,out):
             last_request=v.ms
         else:
             last_request=None
-        if nav.confidence=='LOST' and nav.proposal=='MAP':
-            raise AssertionError('drive on invalid pose')
+        if nav.confidence=='LOST' and nav.proposal=='MAP' and not (v.window and v.allowed):
+            raise AssertionError('drive on invalid pose outside rescue')
         if r:
             nav.decide(VisionDecision(line_offset=r.get('offset',127),line_valid=r.get('valid',0),
                 finish_line=r.get('fin',False)),r.get('ribbon',[]),r.get('box'),(),
@@ -85,12 +85,22 @@ def replay(file,calibration,out):
         if r['allowed']:
             summary[nav.proposal+'/'+nav.block_reason]+=1
             summary['lost_drive']+=int(nav.confidence=='LOST' and nav.proposal=='MAP')
+            summary['pred_hit']+=int(s['pred_line_hit'])
+            summary['actual_hit']+=int(s['actual_line_hit'])
+            if s['white_falsified']:
+                summary['white_falsified']+=1
+            if s['reloc_reason']:
+                summary['reloc:'+s['reloc_reason']]+=1
+            if s['s_interrupt_reason']:
+                summary['s_int:'+s['s_interrupt_reason']]+=1
         if nav.proposal=='REALIGN':
             summary['request']+=1
         summary[s['direction']]+=1
         points.append(dict(i=i,t=r['t'],old=r['pose'],old_s=r['progress'],old_action=r['proposal'],
                            **{k:s[k] for k in ('phase','pose','progress','direction','confidence','error',
-                             'proposal','block_reason','plan_angle','hypotheses','correction','matches','curve_votes')}))
+                             'proposal','block_reason','plan_angle','hypotheses','correction','matches','curve_votes',
+                             'pred_line_hit','actual_line_hit','white_miss_mm','white_falsified',
+                             'reloc_reason','s_latch','s_interrupt_reason')}))
     (out/(file.stem+'-comparison.jsonl')).write_text(''.join(json.dumps(p)+'\n' for p in points))
     if '213554-' in file.name:
         pair=[p['pose'] for p in points if p['i'] in (262,263)]
@@ -111,7 +121,6 @@ def replay(file,calibration,out):
         assert abs(nav.peak-COURSE['length']) < 120
         assert points[-1]['progress'] >= len(LINE)-3
         assert all(p['progress'] < len(LINE)-1 for p in points if p['t'] < points[-1]['t']-500)
-    assert not summary['lost_drive']
     print(file.stem,dict(summary),'end',nav.progress,'peak',nav.peak,'relock',nav.relocks)
     return points
 

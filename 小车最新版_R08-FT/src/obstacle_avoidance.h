@@ -65,8 +65,10 @@ typedef struct {
     int32_t start_left, start_right;
     int32_t band_left, band_right;
     uint16_t missed_twice, gap_twice, travel_twice;
+    uint32_t wide_ms;
+    uint16_t wide_travel;
     float previous_mm;
-    bool blanked, gap, band, broad, correcting, turned, saw_gap;
+    bool blanked, gap, band, broad, correcting, turned, saw_gap, wide_shift;
 } RejoinCheck;
 
 typedef struct {

@@ -295,16 +295,20 @@ static void test_detour_and_timeout(int side, bool recover)
     if (!recover) {
         now += 5u;
         assert(obstacle_avoidance_step(&avoidance, now, l_mm + 950, r_mm + 950, &white)
+               .action == AVOID_DRIVE);
+        assert(avoidance.phase == AVOID_REJOIN);
+        now += 5u;
+        assert(obstacle_avoidance_step(&avoidance, now, l_mm + 1550, r_mm + 1550, &white)
                .action == AVOID_BRAKE);
         assert(avoidance.phase == AVOID_RESCUE && !avoidance.check.grace);
         now += 5u;
-        assert(obstacle_avoidance_step(&avoidance, now, l_mm + 950, r_mm + 950, &white)
+        assert(obstacle_avoidance_step(&avoidance, now, l_mm + 1550, r_mm + 1550, &white)
                .action == AVOID_REQUEST_VISION);
         now += 5000u;
         scan(&avoidance, now, 4500u, 4500u, 4500u);
-        assert(obstacle_avoidance_step(&avoidance, now, l_mm + 950, r_mm + 950, &white)
-               .action == AVOID_BRAKE);
-        assert(avoidance.phase == AVOID_STOPPED && avoidance.fault == AVOID_LINE_TIMEOUT);
+        assert(obstacle_avoidance_step(&avoidance, now, l_mm + 1550, r_mm + 1550, &white)
+               .action == AVOID_REQUEST_VISION);
+        assert(avoidance.phase == AVOID_RESCUE && avoidance.fault == AVOID_NO_FAULT);
         return;
     }
 
