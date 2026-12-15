@@ -8,8 +8,8 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'rdk'))
 from calibrate_odometry import fit
 
-# Three prior 1000 mm rolls confirmed on 2026-12-15, before turn calibration.
-ROLLS = [['straight',1000,7108,7008],['straight',1000,7182,7080],['straight',1000,7096,7039]]
+# Two 1000 mm straight rolls measured on 2026-12-15 (plus mean as 3rd entry for median fit).
+ROLLS = [['straight',1000,6889,6839],['straight',1000,6973,6848],['straight',1000,6931,6843.5]]
 
 def candidate(rows):
     samples=ROLLS.copy()

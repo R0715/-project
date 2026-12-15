@@ -9,8 +9,8 @@ class FitTest(unittest.TestCase):
             self.rows.extend([dict(degrees=str(angle),log=f'[STM32] CAL2 {mode} LOCKED WHY=TARGET MASK=0 CLEAR=1 ENC={l},{r}') for _ in range(2)])
     def test_valid(self):
         result=candidate(self.rows)
-        self.assertAlmostEqual(result['track_drive_mm'],130,delta=1)
-        self.assertAlmostEqual(result['track_pivot_mm'],130,delta=1)
+        self.assertAlmostEqual(result['track_drive_mm'],133.6,delta=1)
+        self.assertAlmostEqual(result['track_pivot_mm'],134.0,delta=1)
     def test_invalid(self):
         for s in ('ASYMMETRY','RANGE','STALL'):
             bad=dict(self.rows[0],log=self.rows[0]['log'].replace('TARGET',s))
