@@ -122,7 +122,7 @@ function draw(){
 const control={LOCAL:'底层控制',LIVE:'实时视觉',MEM:'记忆引导',MAP:'地图引导',SWEEP:'局部搜索',SPIN:'整周搜索',STOP:'已停车',WAIT:'等待',HOLD:'等待引导'}
 const codes={NO_TARGET:'附近没有可达的回线点',RECHECK:'超声复核后按视觉判侧',SIDE:'视觉判侧',MAP_TURN:'地图定向转向',RETRY:'验线未通过，重新规划',SETTLE:'刹停复核',VISION:'视觉判侧直转',SONAR:'超声直转',SCAN:'超声扫描后转出',ENCODER:'轮差异常',ACTIVE_WAIT:'等待',CONFLICT:'观测冲突',NO_CAMERA:'无相机',NO_NAV:'无新遥测',DISCONNECTED:'本次救援已禁用',UNCALIBRATED:'未标定',AMBIG:'图案或遮挡',NO_LINE:'未见主线',TIME:'救援超时',DISTANCE:'里程到限',VERIFY:'救援后验线失败',HANDOFF:'引导后交接',ACTIVE:'救援中',LOCAL:'灰度恢复',SPLIT:'分离黑段',OFFSET:'横向偏移',OK:'通过',LIMIT:'纠偏到限',LOST:'纠偏时丢线',INVALID:'无有效线',STALE:'帧过期',SCAN_LIMIT:'累计转角到限',LINK:'引导中断',CLEARANCE:'净空不足',LINE_LOST:'丢线超时'}
 const states={WAIT:'待发车',DRIVING:'行驶中',TRACK:'灰度循迹',PROBE:'探线',WAIT_LINE:'等待回线',TURN_LEFT:'左转',TURN_RIGHT:'右转',VISION_GUIDE:'视觉引导',VISION_HOLD:'等待视觉',VISION_RESCUE:'视觉救援',
-  'STOP FINISH':'终点停车','STOP LINE_LOST':'丢线停车','STOP LINE_AMBIGUOUS':'线形不明确停车','STOP MOTOR_INIT':'电机初始化失败','STOP ENCODER_RATE':'编码器速率异常','STOP CONTROL_TIMEOUT':'控制超时','STOP CORNER_TIMEOUT':'转弯超时','STOP AVOIDANCE':'避障失败停车','STOP AVOIDANCE_STALL':'避障停滞','STOP MOTOR_CONFIG':'电机配置异常','STOP SYSTICK':'系统时钟异常','STOP SONAR_INIT':'超声初始化失败'}
+  'STOP FINISH':'终点停车','STOP ESTOP':'网页急停','STOP LIFTED':'悬空保护停车','STOP LINE_LOST':'丢线停车','STOP LINE_AMBIGUOUS':'线形不明确停车','STOP MOTOR_INIT':'电机初始化失败','STOP ENCODER_RATE':'编码器速率异常','STOP CONTROL_TIMEOUT':'控制超时','STOP CORNER_TIMEOUT':'转弯超时','STOP AVOIDANCE':'避障失败停车','STOP AVOIDANCE_STALL':'避障停滞','STOP MOTOR_CONFIG':'电机配置异常','STOP SYSTICK':'系统时钟异常','STOP SONAR_INIT':'超声初始化失败'}
 const phases={WAIT:'待发车',FOLLOW:'循迹',CHECK:'复核障碍',SCAN:'扫描障碍',TURN_OUT:'向外绕行',SHIFT_OUT:'向外移位',ALIGN:'对正黑线',PASS:'通过障碍',TURN_IN:'转回赛道',REJOIN:'搜索回线',STOPPED:'已停止',VERIFY:'回线验线',RESCUE:'丢线救援'}
 const reasons={WAIT:'制动复测',LEFT:'左侧净空不足',RIGHT:'右侧净空不足',FRONT:'前方净空不足',SETTLE:'分段刹停复测',IDLE:'空闲',STALE:'视觉帧过期',INVALID:'无有效引导',CONFIRM:'等待连续帧确认',DRIVING:'正在引导',GRAY:'灰度检出黑线',BLOCKED:'引导受阻',LOCKED:'已锁定'}
 Object.assign(codes,{
@@ -175,6 +175,7 @@ function render(n,v={},s={},logs=[]){
   put('stage',estimated(n)?'第 '+n.section+' 段 · '+cities[n.section-1]+' → '+cities[n.section]:n.ms?'保留历史 · 等待定位':'等待起点定位')
   put('quality',(({FIX:'融合定位',DR:'里程推算 · 虚线',FROZEN:'位置冻结',UNKNOWN:'未定位'})[n.quality]||'历史记录')+' · '+(n.calibrated?'相机已标定':'相机未核验'))
   put('time',n.ms?'T + '+((n.run_ms??n.ms)/1000).toFixed(2)+' s':n.ended||s.stopped?'已停车':'待发车')
+  updateStopwatch(n,s)
   const fixed=estimated(n)
   const fix=n.correction
   paint('stats',{
@@ -310,7 +311,8 @@ async function load(){
     if(!data.length)throw Error()
     rows=data;$('seek').max=rows.length-1
     const end=rows[rows.length-1]
-    put('summary',eventText(end.event,end.mode)+'　·　避障检查 '+end.encounter+' 次　·　引导交接 '+end.hands+' 次　·　持续循迹 0.8 s '+end.stable+' 次　·　'+rows.filter(x=>x.size).length+' 帧')
+    const lapMs=end.run_ms!=null?end.run_ms:Math.max(0,(end.ms||0)-(rows[0]?.ms||0))
+    put('summary',eventText(end.event,end.mode)+'　·　用时 '+formatClock(lapMs)+'　·　避障检查 '+end.encounter+' 次　·　引导交接 '+end.hands+' 次　·　持续循迹 0.8 s '+end.stable+' 次　·　'+rows.filter(x=>x.size).length+' 帧')
     $('events').replaceChildren(new Option('整趟',0))
     let encounter=0,step=0
     rows.forEach((x,i)=>{
@@ -330,7 +332,9 @@ function mode(isReplay){
   $('live').classList.toggle('selected',!replay);$('history').classList.toggle('selected',replay)
   $('playback').hidden=!replay
   $('modePanel').hidden=replay
+  stopClockTick()
   updateSwitch(null)
+  updateEstop(null)
 }
 $('history').onclick=async()=>{
   mode(true);rows=[];put('link','历史回放');put('rec','只读回放')
@@ -350,7 +354,44 @@ $('clean').onclick=()=>{clear=replay?Infinity:Date.now()/1000;put('logs','')}
 $('zoom').onclick=()=>{local=!local;put('zoom',local?'全场总览':'局部 · 车头向上');draw()}
 $('collapse').onclick=()=>{const p=$('plot');p.hidden=!p.hidden;put('collapse',p.hidden?'展开':'收起');draw()}
 window.addEventListener('resize',draw)
+function formatClock(ms){
+  const total=Math.max(0,Math.round(Number(ms)||0))
+  const m=Math.floor(total/60000),s=Math.floor((total%60000)/1000),cs=Math.floor((total%1000)/10)
+  return String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')+'.'+String(cs).padStart(2,'0')
+}
+let clockState={state:'idle',runMs:0,at:0,raf:0}
+function stopClockTick(){if(clockState.raf){cancelAnimationFrame(clockState.raf);clockState.raf=0}}
+function tickStopwatch(){
+  clockState.raf=0
+  if(replay||clockState.state!=='running')return
+  const elapsed=clockState.runMs+Math.min(350,Math.max(0,performance.now()-clockState.at))
+  put('timerClock',formatClock(elapsed))
+  clockState.raf=requestAnimationFrame(tickStopwatch)
+}
+function updateStopwatch(n,s){
+  const ev=n.event||s.state||n.state||''
+  let st=(n.timer_state||'').toLowerCase()
+  if(!st){
+    if(n.ended||s.stopped)st=ev==='STOP FINISH'?'finished':'stopped'
+    else if(n.ms)st='running'
+    else st='idle'
+  }
+  const rawMs=n.run_ms!=null?n.run_ms:(n.ms?(replay&&rows.length?Math.max(0,n.ms-(rows[0].ms||0)):n.ms):0)
+  const label=st==='finished'?'完赛':st==='running'?'计时中':st==='stopped'?(ev==='STOP ESTOP'?'已急停':ev==='STOP LIFTED'?'悬空停车':'异常停车'):'待发车'
+  $('stopwatch').dataset.state=st
+  put('timerLabel',label)
+  if(st==='running'&&!replay&&n.online){
+    clockState.state='running';clockState.runMs=rawMs;clockState.at=performance.now()
+    put('timerClock',formatClock(rawMs))
+    if(!clockState.raf)clockState.raf=requestAnimationFrame(tickStopwatch)
+  }else{
+    stopClockTick()
+    clockState.state=st;clockState.runMs=rawMs
+    put('timerClock',formatClock(st==='idle'?0:rawMs))
+  }
+}
 let switchState=null,pending=false,revision=0,logId='',savedLogs=[],notice='',noticeUntil=0
+let estopState=null,estopSending=false,estopAckUntil=0
 const choices={observe:$('observeMode'),live:$('visionMode')}
 function updateSwitch(state){
   switchState=state
@@ -361,6 +402,31 @@ function updateSwitch(state){
   const warning=Date.now()<noticeUntil
   $('modeHint').classList.toggle('warn',warning||!!state?.reason?.includes('异常'))
   put('modeHint',pending?'正在切换…':warning?notice:!state?'等待实时状态':state.reason||'可切换 · 服务重启后恢复启动设置')
+}
+function updateEstop(state){
+  estopState=state
+  const btn=$('estop')
+  btn.hidden=replay
+  const ack=Date.now()<estopAckUntil
+  const active=!!(estopSending||state?.active||ack)
+  btn.classList.toggle('active',active)
+  btn.disabled=!!(replay||estopSending||!state?.available)
+  btn.textContent=estopSending?'急停中…':state?.active||ack?'已发送急停':'急停'
+}
+$('estop').onclick=async()=>{
+  if(replay||estopSending||!estopState?.available)return
+  estopSending=true;updateEstop(estopState)
+  try{
+    const r=await fetch('/estop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(2500)})
+    if(!r.ok)throw Error(r.status)
+    estopAckUntil=Date.now()+2000
+  }catch{
+    notice='急停发送失败，请检查与开发板的连接'
+    noticeUntil=Date.now()+3500
+    updateSwitch(switchState)
+  }finally{
+    estopSending=false;updateEstop(estopState)
+  }
 }
 for(const [key,button] of Object.entries(choices))button.onclick=async()=>{
   if(replay||pending||button.disabled||!switchState?.token)return
@@ -384,12 +450,13 @@ async function poll(){
     if(!replay&&tab===generation&&version===revision&&!pending){
       if(d.logs){savedLogs=d.logs;logId=d.log_id||''}
       updateSwitch(d.switch)
+      updateEstop(d.estop)
       put('link','● 已连接')
       const r=d.record
       put('rec',!r?'录像关闭':r.error?'写入异常 · '+r.error:(r.key?'● 记录中':'录像就绪')+' · 丢帧 '+r.drops)
       render(d.nav||{},d.vision,d.stm32,savedLogs)
     }
-  }catch{if(!replay){updateSwitch(null);put('link','连接中断');put('authority','数据过期')}}
+  }catch{if(!replay){stopClockTick();updateSwitch(null);updateEstop(null);put('link','连接中断');put('authority','数据过期')}}
   setTimeout(poll,200)
 }
 live();poll()

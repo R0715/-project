@@ -9,7 +9,9 @@
 <main>
 <div class="toolbar">
 <div class="tabs"><button id="live" class="selected">实时</button><button id="history">行车回放</button></div>
-<span class="push" id="rec"></span><span id="time"></span>
+<div id="stopwatch" class="stopwatch" data-state="idle" aria-live="off"><span id="timerLabel">待发车</span><strong id="timerClock">00:00.00</strong></div>
+<button id="estop" type="button" class="estop" disabled>急停</button>
+<span class="push" id="rec"></span><span id="time" hidden></span>
 </div>
 <section id="modePanel">
 <div role="group" aria-label="运行模式" class="tabs">

@@ -1,10 +1,36 @@
 # 会话上下文同步（SESSION_CONTEXT）
 
-- **最后更新时间**　2026-12-15 14:48（上海时间）
-- **当前执行 Agent**　Gemini（全链路救车限制放开 + 加大回线限额，待确认提交/热部署/编译烧录）
+- **最后更新时间**　2026-12-15 16:36（上海时间）
+- **当前执行 Agent**　Gemini（双端均已上车：RDK 7 个文件热部署生效 + STM32 急停与悬空停机固件烧录校验并启动核验通过，待拔线恢复 JP1 与供电实车测试）
 
 ### 最新进度
-- **Git 状态**：基于 `astra` 分支 **`68a0b20`**（相对 `origin/astra` 处于 `ahead 1`），当前共有 **11 个未提交的工程修改文件**（`src/vision_recovery.c`、`src/obstacle_avoidance.h`、`src/obstacle_avoidance.c`、`src/control.c`、`rdk/navigation.py`、`tests/test_obstacle_avoidance.c`、`tests/test_rejoin.c`、`tests/test_integrated.c`、`tests/test_map4.py`、`tests/test_navigation.py`、`tests/replay_map4.py`），`git diff --check` 0 问题。未提交、未推送、未部署 RDK、未烧录 STM32；保持 `ALLOW_REALIGN = False` 且未改动 RDK `--mode live` 服务配置；`小组仓库` 与 `小组仓库_视觉联调` 未改动。
+- **STM32 烧录与启动核验完成（2026-12-15 16:36 CST）**：
+  - 使用 CubeIDE GNU ARM `14.3.rel1` 工具链生成 `build/estop-lift-candidate/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex`（`35504` 字节，`35` 页，`[0x08000000, 0x08008AB0)`，保留末尾 1 KiB 黑匣子页；SHA-256 `895f8a1da450b1a4aee34ab49755733a7af568eae32a663ca9da5f040feaa8c4`）。
+  - 经 RDK `/dev/ttyUSB0`（`~/stm32-isp/isp.py --receive` + `stm32flash 0.5`，`57600 8E1`）识别 `Device ID: 0x0410`（Bootloader `0x22`），擦写前 `35` 页并逐页回读校验至 `0x08008ab0 (100.00%) Done`，执行 `Starting execution at address 0x08000000... done`（退出码 `0`）。
+  - RDK `~/vision_assist/live.log` 与 `/telemetry` 核验收到连续待机遥测：`WAIT ALL_BLACK G=00100110 ST=AMBIG`、`AVOID=FOLLOW FAULT=- L=NO_ECHO F=NO_ECHO R=NO_ECHO ENC=0,0`、`VIS=TIMEOUT(rx=0,bad=0)`；`/telemetry` 返回 `mode=live`、`cal=True`、`timer=IDLE`、`run_ms=0`、`estop={'available': True, 'active': False}`、`stm32_state=WAIT`。
+- **RDK 热部署已完成（2026-12-15 16:29 CST）**：
+  - 核实录像空闲后备份旧文件至 `~/vision_assist/backup-estop-lift-20261215/`，同步 7 个文件（`uart_proto.py`、`navigation.py`、`mjpeg_server.py`、`vision_pipeline.py`、`dashboard.html`、`map.css`、`map.js`）至 `~/vision_assist/`，两端 SHA-256 全部一致。
+  - 重启 `vision-assist.service` 后核实 `ActiveState=active (running)`、`MainPID=9680`、`NRestarts=0`、`ExecStart --mode live` 未变；板端核验 `IMPORT_OK ESTOP=0xd0`。
+- **WebUI 计时器 + WebUI 急停按钮 + 抓起悬空自动停机（2026-12-15 16:25 CST，离线验证完成）**：
+  1. **WebUI 发车-终点计时器（`rdk/navigation.py`、`rdk/dashboard.html`、`rdk/map.css`、`rdk/map.js`）**：
+     - 顶部工具栏新增等宽数字秒表（`#stopwatch`），首帧 `NAV2` 自动起表并按 STM32 `run_ms` 同步平滑递增；收到 `STOP FINISH` 立即精确锁定为 `完赛` 用时，收到 `STOP ESTOP` / `STOP LIFTED` 或其他异常停车锁定为对应停车用时，回到 `WAIT ALL_BLACK` 自动清零；历史回放模式同步展示当前帧时间与整趟总用时。
+  2. **WebUI 一键急停（`src/vision_uart.h`、`src/control.h`、`src/control.c`、`src/telemetry.c`、`src/blackbox.c`、`rdk/uart_proto.py`、`rdk/navigation.py`、`rdk/mjpeg_server.py`、`rdk/vision_pipeline.py`、`rdk/dashboard.html`、`rdk/map.css`、`rdk/map.js`）**：
+     - 新增 `VISION_ESTOP = 0xD0` 协议帧与 `POST /estop` 接口（同源校验），前端工具栏新增红色高对比度 `急停` 按钮；点击后立即触发 `100 ms` 内 5 帧连发，**观察模式（`observe`）与视觉辅助模式（`live`）均生效**。
+     - STM32 `Control_Step()` 入口最高优先级响应新鲜 `VISION_ESTOP`（`<= 250 ms`）：行车中立即 PWM 归零、`Motor_Disarm()` 并锁停至 `ESTOP`（遥测 `STOP ESTOP`、黑匣子 `ESTOP`）；待机中抑制全黑发车。
+  3. **抓起悬空自动停机（`src/control.h`、`src/control.c`、`src/telemetry.c`、`src/blackbox.c`、`rdk/navigation.py`、`rdk/map.js`）**：
+     - 解决此前救车阶段放开限制后把车拎离白垫（8 路灰度悬空读全黑 `black_mask == 0xFF`）导致车轮持续空转的问题：在离开起跑线（或发车满 `START_LAUNCH_MAX_MS`）后，若处于任意非正常循迹阶段（含 `AVOID_RESCUE`、绕障与丢线恢复）且连续 `>= 7` 路黑满 `LIFT_CONFIRM_MS = 500 ms`，立即 `stop(LIFTED)`（PWM=0 + `Motor_Disarm()`，遥测 `STOP LIFTED`，网页显示 `悬空保护停车`）。正常循迹下 `>= 7` 路黑仍保持原终点（`10 ms`）或全黑模糊（`600 ms`）逻辑；短暂 `< 500 ms` 压黑不会误触发。
+  4. **离线验证结果（未提交、未烧录 STM32、未热部署 RDK）**：
+     - `sh tests/run.sh --arm`：**全部 PASS**（含新增 `test_estop_and_lift_stop` 覆盖待机抑制发车、循迹/救车急停、短压黑不误停与 `>= 500 ms` 悬空停机，及双 Cortex-M3 交叉编译）。
+     - Python 单元测试：`tests/test_map4.py` **20/20 OK**；`tests/test_dashboard.py` 新增 `test_stopwatch_lifecycle_and_estop` **OK**，原有 6 项 **OK**，另有 3 项既有用例（`test_cross_round_trip`、`test_fault_report_only_once`、`test_timeout`）因前序 `2c99364` 救车放开刻意移除救车超时与 `cross_align` 而保持原有失败。
+     - `rdk/map.js` 语法检查（`JS_OK`）与 `git diff --check`（`GIT_DIFF_OK`）均通过。
+- **STM32 烧录与启动核验完成（`2026-12-15 16:01 CST`）**：
+  - 使用 CubeIDE GNU ARM `14.3.rel1` 工具链编译生成 `build/rescue-unlock-candidate/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex`（`35140` 字节，`35` 页，`[0x08000000, 0x08008944)`，保留末尾 1 KiB 黑匣子页；SHA-256 `8f53d2ace97ffab9271b6a7fb0dd4f189e5639671ba0328751005a6b278199de`）。
+  - 经 RDK `/dev/ttyUSB0`（`~/stm32-isp/isp.py --receive` + `stm32flash 0.5`，`57600 8E1`）识别 `Device ID: 0x0410`（Bootloader `0x22`），擦写前 `35` 页并逐页回读校验至 `0x08008944 (100.00%) Done`，执行 `Starting execution at address 0x08000000... done`（退出码 `0`）。
+  - RDK `~/vision_assist/live.log` 与 `/telemetry` 核验收到连续待机遥测：`WAIT ALL_BLACK G=00100010 ST=AMBIG`、`AVOID=FOLLOW FAULT=- L=NO_ECHO F=NO_ECHO R=NO_ECHO ENC=0,0`、`VIS=TIMEOUT(rx=0,bad=0)`、`mode=live`、`calibrated=True`、帧耗约 `26.2–43.3 ms`。待断电拔下载线、恢复 JP1 与正常供电后架空复位核验三路超声与双向通信，再上赛道实测（注意全黑 5 秒发车）。
+- **RDK 热部署已完成（`2026-12-15 15:56 CST`）**：
+  - 核实录像空闲（`record.key=''`）后备份原文件至 `~/vision_assist/backup-rescue-unlock-2c99364/navigation.py`，同步 `rdk/navigation.py` 至 `~/vision_assist/navigation.py`（两端 SHA-256 均为 `ad4638e22c728e1a5c83e0dd8e8ba906e32fb490afaefb239d2285a10abc39de`）。
+  - 板端核验 `IMPORT_OK ALLOW_REALIGN= False ALLOW_S_SEARCH= True S_SEARCH_DELAY= 0.0`；重启 `vision-assist.service` 后核实 `ActiveState=active (running)`、`MainPID=4990`、`NRestarts=0`、`ExecStart --mode live` 未变，`/telemetry` 返回 `mode=live`、`calibrated=True`。
+- **Git 状态**：已在 `小组仓库_astra`（`astra` 分支）显式提交全部 **12 个文件**（11 个工程修改文件 + 同步后的相对路径 `小组仓库_astra/SESSION_CONTEXT.md`，`git diff --cached --check` 0 问题，`+755/-545`），生成提交 **`2c993645a98ec1ee63c0506dcf9e79b709ae97d6`**（日志：`astra: 救车阶段放开非电机保护限制并加大回线限额（尚未实车测试）`）。当前本地 `astra` 相对 `origin/astra` 处于 `ahead 2`（含前序 `68a0b20` 与本次 `2c99364`），仅保留原有未跟踪/未暂存项（`.DS_Store`、`build/`、`rdk/__pycache__/`、`tests/__pycache__/`）。`小组仓库` 与 `小组仓库_视觉联调` 未改动。
 - **加大 `AVOID_REJOIN` 回线限额（`src/obstacle_avoidance.c`，针对 `134324`/`134435` 第 3 障回线在 `900 mm / 1640 ms` 提前转入 `RESCUE`）**：
   - `REJOIN_LIMIT_MM`：`900 → 1500 mm`（主回线弧程上限 +600 mm，`TRAVEL_TIMEOUT_MS = 9000 ms` 时间兜底不变）；
   - `REJOIN_GRACE_MM`：`150 → 250 mm`、`REJOIN_GRACE_MS`：`1200 → 1800 ms`（临近上限触线宽限同步放大）；

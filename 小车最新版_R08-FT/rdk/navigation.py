@@ -15,7 +15,7 @@ import time
 import cv2
 import numpy as np
 
-from uart_proto import REALIGN, VisionDecision, SIDE, MAP_DRIVE, MAP_TURN, MAP_WAIT
+from uart_proto import ESTOP, REALIGN, VisionDecision, SIDE, MAP_DRIVE, MAP_TURN, MAP_WAIT
 
 ROOT = Path(__file__).parent
 COURSE = json.loads((ROOT/'course.json').read_text())
@@ -180,7 +180,7 @@ class CameraGeometry:
 DRIVE_STATES = set("TRACK PROBE WAIT_LINE TURN_LEFT TURN_RIGHT VISION_GUIDE VISION_HOLD VISION_RESCUE".split())
 FAULT_STOPS = {"STOP "+code for code in (
     "LINE_LOST LINE_AMBIGUOUS MOTOR_INIT ENCODER_RATE CONTROL_TIMEOUT CORNER_TIMEOUT "
-    "AVOIDANCE AVOIDANCE_STALL MOTOR_CONFIG SYSTICK SONAR_INIT").split()}
+    "AVOIDANCE AVOIDANCE_STALL MOTOR_CONFIG SYSTICK SONAR_INIT ESTOP LIFTED").split()}
 
 
 class Navigator:
@@ -202,6 +202,9 @@ class Navigator:
             self.fault_stop = False
             self.tail = set()
             self.start_ms = 0
+            self.stop_ms = None
+            self.timer_state = 'IDLE'
+            self.estop_until = -100.
             angle = tangent(0)
             self.pose = np.r_[LINE[0]-self.geo.start*arrow(angle), angle]
             self.raw = self.pose.copy()
@@ -348,9 +351,34 @@ class Navigator:
                 self.camera_lost()
             return True
 
+    def estop_active(self, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            return bool(now < self.estop_until and not self.finished)
+
+    def trigger_estop(self, sender, duration=1.0):
+        now = time.monotonic()
+        cmd = VisionDecision(speed_hint=0, source=ESTOP)
+        with self.lock:
+            self.estop_until = max(self.estop_until, now + duration)
+            self.last_tx = sender.send(cmd), sender.ser is not None
+            has_serial = sender.ser is not None
+        if has_serial:
+            def _burst():
+                for _ in range(4):
+                    time.sleep(0.025)
+                    with self.lock:
+                        if self.finished or time.monotonic() >= self.estop_until:
+                            break
+                        self.last_tx = sender.send(cmd), sender.ser is not None
+            threading.Thread(target=_burst, daemon=True).start()
+        return has_serial
+
     def transmit(self, sender, cmd, epoch):
         # A switch must not race a frame already being processed.
         with self.lock:
+            if time.monotonic() < self.estop_until and not self.finished:
+                return sender.send(VisionDecision(speed_hint=0, source=ESTOP)), sender.ser is not None
             if self.mode=='observe' or epoch!=self.epoch or self.finished:
                 return bytes(8),False
             n = self.nav
@@ -461,6 +489,12 @@ class Navigator:
                     self.tail = {'STOP GRAY CH1-8=', 'VERIFY_EXIT=', 'AVOID=', 'VIS='}
                 if not self.finished:
                     self.event = line
+                    if self.nav is not None:
+                        extra = max(0, min(120, round((now - self.received) * 1000))) if 0 <= now - self.received <= 0.5 else 0
+                        self.stop_ms = max(0, self.nav.ms - self.start_ms + extra)
+                    else:
+                        self.stop_ms = 0
+                    self.timer_state = 'FINISHED' if line == 'STOP FINISH' else 'STOPPED'
                 self.finished = True
                 self.last_tx = bytes(8),False
                 self.side_hint = 0
@@ -518,6 +552,8 @@ class Navigator:
                 return
             if old is None:
                 self.start_ms = n.ms
+                self.stop_ms = None
+                self.timer_state = 'RUNNING'
                 self.anchored = n.mask == 255 and n.phase == FOLLOW
                 self.started = True
                 if not self.anchored:
@@ -1768,7 +1804,7 @@ class Navigator:
                 side_hint=self.side_hint if valid else 0,estimate=bool(self.anchored and not self.gap),
                 quality=('FROZEN' if not valid or self.gap else 'FIX' if self.fixed() else 'DR' if self.anchored else 'UNKNOWN'),
                 age_ms=max(0,round((now-self.received)*1000)) if valid else None,
-                fault_stop=self.fault_stop,mode=self.mode,disabled=sorted(self.disabled),run_ms=n.ms-self.start_ms if n else 0,calibrated=self.geo.calibrated,online=valid,
+                fault_stop=self.fault_stop,mode=self.mode,disabled=sorted(self.disabled),run_ms=self.stop_ms if (self.finished and self.stop_ms is not None) else (n.ms-self.start_ms if n else 0),timer_state=self.timer_state,calibrated=self.geo.calibrated,online=valid,
                 anchored=self.anchored,ended=self.finished,ms=n.ms if n else 0,
                 pose=xy(self.pose)+[round(degrees(self.pose[2]),1)],raw=xy(self.raw),
                 error=round(self.error),progress=self.progress,section=1+sum(

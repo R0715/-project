@@ -15,6 +15,8 @@ typedef enum {
     AVOIDANCE_ERROR,
     AVOIDANCE_STALL,
 #endif
+    ESTOP,
+    LIFTED
 } RunState;
 
 typedef enum { CORNER_NONE, CORNER_LEFT, CORNER_RIGHT } CornerDirection;

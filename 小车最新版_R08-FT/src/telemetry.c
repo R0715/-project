@@ -203,6 +203,8 @@ void Telemetry_ReportStatus(ControlStatus status)
     case AVOIDANCE_ERROR: DebugUart_Write("STOP AVOIDANCE\r\n"); break;
     case AVOIDANCE_STALL: DebugUart_Write("STOP AVOIDANCE_STALL\r\n"); break;
 #endif
+    case ESTOP: DebugUart_Write("STOP ESTOP\r\n"); break;
+    case LIFTED: DebugUart_Write("STOP LIFTED\r\n"); break;
     }
     if (LINE_LOSS_PROBE_MS != 0 && state != WAITING && state != DRIVING && state != MOTOR_ERROR) {
         const uint8_t mask = status.stopped_mask;

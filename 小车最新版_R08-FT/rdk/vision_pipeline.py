@@ -743,6 +743,8 @@ def main() -> None:
     tracker = VisionTracker(black_thresh=args.black_thresh, curve_delta_px=args.curve_delta)
     tracker_epoch = nav.epoch
     sender = VisionUartSender(args.serial, args.baud)
+    if streamer is not None:
+        streamer.sender = sender
     nav.web_modes = sender.ser is not None and not args.video
 
     stdout_lock = threading.Lock()

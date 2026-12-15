@@ -73,6 +73,7 @@ enum {
     TRACK_OUTER_STEER_STEP_PM = 30,
     FINISH_CONFIRM_MS = 10,
     AMBIGUOUS_CONFIRM_MS = 600,
+    LIFT_CONFIRM_MS = 500,
     CONTROL_DEADLINE_MS = 60,
     ENCODER_WINDOW_MS = 20,
     ENCODER_MAX_COUNTS_PER_MS = 12
@@ -127,6 +128,8 @@ static bool white_pending;
 static uint32_t white_since_ms;
 static bool ambiguous_pending;
 static uint32_t ambiguous_since_ms;
+static bool lift_pending;
+static uint32_t lift_since_ms;
 static RecoveryPhase recovery_phase;
 static VisionRecovery vision;
 /* MAP motion requires explicit authorization. CHECK only accepts a side. */
@@ -247,6 +250,7 @@ void Control_Init(void)
     probe_total_ms = stable_track_ms = loss_count = 0u;
 #endif
     ambiguous_pending = false;
+    lift_pending = false;
     recovery_phase = RECOVERY_IDLE;
     vision = (VisionRecovery){0};
     reset_guide_window();
@@ -366,6 +370,7 @@ static void start_if_all_black(uint32_t now)
     finish_pending = false;
     finish_since_ms = 0u;
     all_black_pending = false;
+    lift_pending = false;
     reset_track_smooth();
     run_state = DRIVING;
 }
@@ -1106,6 +1111,16 @@ static void smooth_track_pwm(uint32_t now, uint16_t track_limit, bool boost_left
     *out_right = (uint16_t)right;
 }
 
+static bool check_remote_estop(uint32_t now)
+{
+    VisionSnapshot f;
+    VisionUart_GetSnapshot(&f);
+    const VisionDecision *d = &f.latest;
+    return VisionUart_IsFresh(&f, now, 250u) && d->flags == VISION_ESTOP &&
+           d->speed_hint == 0u && d->obs_side == 0u &&
+           d->line_offset == VISION_UART_OFFSET_INVALID;
+}
+
 void Control_Step(uint32_t now)
 {
     if (now - last_control_ms < SAMPLE_MS) {
@@ -1117,12 +1132,38 @@ void Control_Step(uint32_t now)
     if (LINE_LOSS_PROBE_MS != 0) {
         last_black_mask = line.black_mask;
     }
+    const bool estop = check_remote_estop(now);
     if (run_state == WAITING) {
+        if (estop) {
+            all_black_pending = false;
+            return;
+        }
         start_if_all_black(now);
         now = last_control_ms;
     }
     if (run_state != DRIVING) {
         return;
+    }
+    if (estop) {
+        stop(ESTOP);
+        return;
+    }
+    const bool lift_guard_active = (left_start_bar || now - drive_started_ms >= START_LAUNCH_MAX_MS) &&
+#if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
+        (avoidance.phase != AVOID_FOLLOW || recovery_phase != RECOVERY_IDLE);
+#else
+        (recovery_phase != RECOVERY_IDLE);
+#endif
+    if (lift_guard_active && black_count(line.black_mask) >= 7u) {
+        if (!lift_pending) {
+            lift_pending = true;
+            lift_since_ms = now;
+        } else if (now - lift_since_ms >= LIFT_CONFIRM_MS) {
+            stop(LIFTED);
+            return;
+        }
+    } else {
+        lift_pending = false;
     }
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
     uint16_t track_limit = TRACK_MAX_PWM;

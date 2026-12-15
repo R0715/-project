@@ -311,6 +311,56 @@ int main(int argc, char **argv) {
         dash.push_stm32_line("WAIT ALL_BLACK G=00000000 ST=LOST")
         self.assertNotIn("used", json.loads(dash.get_telemetry_json())["stm32"])
 
+    def test_stopwatch_lifecycle_and_estop(self):
+        from uart_proto import ESTOP
+
+        def nav2(ms, l=0, r=0, mask=24, pwm_l=280, pwm_r=280):
+            vals = [ms, l, r, mask, 0, 0, 0, 0, pwm_l, pwm_r, 0, 0, 0, 65535, 65535, 65535]
+            check = 2
+            for v in vals:
+                u = v & 0xffffffff
+                check = (check * 31 + (u ^ (u >> 16))) & 65535
+            return "NAV2 " + " ".join(map(str, vals + [check]))
+
+        dash = MjpegStreamServer()
+        nav = Navigator("observe")
+        sender = VisionUartSender("none")
+        dash.navigator = nav
+        dash.sender = sender
+
+        snap = nav.snapshot(1.0)
+        self.assertEqual((snap["timer_state"], snap["run_ms"]), ("IDLE", 0))
+
+        nav.receive(nav2(5000, 0, 0, 255), 5.0)
+        nav.receive(nav2(6250, 100, 100, 24), 6.25)
+        snap = nav.snapshot(6.25)
+        self.assertEqual((snap["timer_state"], snap["run_ms"]), ("RUNNING", 1250))
+
+        nav.receive("STOP FINISH", 6.30)
+        snap_end = nav.snapshot(20.0)
+        self.assertEqual((snap_end["timer_state"], snap_end["run_ms"]), ("FINISHED", 1300))
+
+        nav.receive("WAIT ALL_BLACK G=00000000 ST=LOST", 21.0)
+        snap_wait = nav.snapshot(21.0)
+        self.assertEqual((snap_wait["timer_state"], snap_wait["run_ms"]), ("IDLE", 0))
+
+        nav.receive(nav2(10000, 0, 0, 255), 10.0)
+        nav.receive(nav2(11500, 100, 100, 24), 11.5)
+        nav.receive("STOP LIFTED", 11.52)
+        snap_lift = nav.snapshot(15.0)
+        self.assertEqual((snap_lift["timer_state"], snap_lift["run_ms"]), ("STOPPED", 1520))
+
+        # E-stop works even in observe mode while driving.
+        nav.receive("WAIT ALL_BLACK G=00000000 ST=LOST", 30.0)
+        nav.receive(nav2(100, 0, 0, 255), 30.1)
+        sent = nav.trigger_estop(sender, duration=0.5)
+        self.assertFalse(sent)  # VisionUartSender('none') has no open serial port
+        self.assertTrue(nav.estop_active())
+        self.assertEqual(nav.last_tx[0][5], ESTOP)
+        telemetry = json.loads(dash.get_telemetry_json())
+        self.assertFalse(telemetry["estop"]["available"])
+        self.assertTrue(telemetry["estop"]["active"])
+
 
 if __name__ == "__main__":
     unittest.main()

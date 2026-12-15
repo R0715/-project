@@ -26,7 +26,7 @@ _DASHBOARD_HTML = Path(__file__).with_name("dashboard.html").read_text(encoding=
 
 class MjpegStreamServer:
     def __init__(self, host: str = "0.0.0.0", port: int = 8080, quality: int = 75) -> None:
-        self.navigator = self.archive = None
+        self.navigator = self.archive = self.sender = None
         self.host = host
         self.port = port
         self.quality = quality
@@ -153,6 +153,7 @@ class MjpegStreamServer:
             with self.navigator.lock:
                 payload["nav"] = self.navigator.snapshot(trace=True)
                 payload["switch"] = self.navigator.switch_status(bool(self.archive and self.archive.active))
+                payload["estop"] = dict(available=bool(self.sender and self.sender.ser is not None), active=self.navigator.estop_active())
         if self.archive:
             payload["record"] = dict(key=self.archive.active,error=self.archive.error,drops=self.archive.drops)
         return json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -170,13 +171,26 @@ class MjpegStreamServer:
                 self.wfile.write(data)
 
             def do_POST(self):
-                if self.path != '/mode' or not parent.navigator:
+                if self.path not in ('/mode', '/estop') or not parent.navigator:
                     return self.send_error(404)
                 ip,port = self.connection.getsockname()[:2]
                 host = f'{ip}:{port}'
                 if (self.headers.get('Host') != host or self.headers.get('Origin') != 'http://'+host
                         or self.headers.get_content_type() != 'application/json'):
                     return self.send_error(403)
+                if self.path == '/estop':
+                    if not parent.sender:
+                        return self.send_error(503)
+                    size = self.headers.get('Content-Length','0')
+                    if re.fullmatch('[0-9]{1,3}', size) and 0 < int(size) <= 256:
+                        self.connection.settimeout(2)
+                        try:
+                            self.rfile.read(int(size))
+                        except OSError:
+                            pass
+                    sent = parent.navigator.trigger_estop(parent.sender)
+                    print('[WEB] ESTOP',flush=True)
+                    return self.send_bytes(json.dumps(dict(ok=True,serial=sent)).encode(),'application/json')
                 size = self.headers.get('Content-Length','')
                 if not re.fullmatch('[1-9][0-9]{0,2}',size) or int(size)>256:
                     return self.send_error(400)

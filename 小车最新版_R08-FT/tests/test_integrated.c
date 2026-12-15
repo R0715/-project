@@ -937,8 +937,93 @@ static void test_realign(void)
     assert(!motor_armed && !strcmp(avoidance.rescue_exit,"REALIGN_LIMIT"));
 }
 
+static void test_estop_and_lift_stop(void)
+{
+    /* 1. E-stop during WAITING suppresses all-black launch. */
+    run_state = WAITING;
+    last_control_ms = last_encoder_ms = simulated_ms = 0u;
+    all_black_pending = false;
+    all_black_since_ms = drive_started_ms = normal_track_ms = last_avoid_end_ms = 0u;
+    left_start_bar = false;
+    finish_pending = false;
+    finish_since_ms = 0u;
+    irq_mask = 0u;
+    count_left = count_right = pwm_left = pwm_right = 0;
+    simulate_motion = false;
+    avoidance_had_control = false;
+    camera = (VisionSnapshot){0};
+    App_Init();
+    set_range(PA6_SONAR_LEFT, PA6_SONAR_CLEAR, 4000u);
+    set_range(PA6_SONAR_FRONT, PA6_SONAR_CLEAR, 4000u);
+    set_range(PA6_SONAR_RIGHT, PA6_SONAR_CLEAR, 4000u);
+    all_black_line();
+    for (unsigned i = 0; i < (START_ALL_BLACK_MS / 100u) + 3u; ++i) {
+        camera.has_received = true;
+        camera.last_rx_ms = simulated_ms;
+        camera.latest = (VisionDecision){
+            .speed_hint = 0u,
+            .obs_side = 0u,
+            .line_offset = VISION_UART_OFFSET_INVALID,
+            .flags = VISION_ESTOP,
+            .seq = (uint8_t)i,
+        };
+        ++camera.rx_frames;
+        advance(100u);
+    }
+    assert(run_state == WAITING && !motor_armed && pwm_left == 0 && pwm_right == 0);
+
+    /* 2. E-stop immediately disarms a driving car. */
+    start_tracking();
+    camera.has_received = true;
+    camera.last_rx_ms = simulated_ms;
+    camera.latest = (VisionDecision){
+        .speed_hint = 0u,
+        .obs_side = 0u,
+        .line_offset = VISION_UART_OFFSET_INVALID,
+        .flags = VISION_ESTOP,
+        .seq = 1u,
+    };
+    ++camera.rx_frames;
+    advance(SAMPLE_MS);
+    assert(run_state == ESTOP && !motor_armed && pwm_left == 0 && pwm_right == 0);
+
+    /* 3. E-stop immediately disarms during AVOID_RESCUE. */
+    start_bypass_rescue();
+    camera.has_received = true;
+    camera.last_rx_ms = simulated_ms;
+    camera.latest = (VisionDecision){
+        .speed_hint = 0u,
+        .obs_side = 0u,
+        .line_offset = VISION_UART_OFFSET_INVALID,
+        .flags = VISION_ESTOP,
+        .seq = 2u,
+    };
+    ++camera.rx_frames;
+    advance(SAMPLE_MS);
+    assert(run_state == ESTOP && !motor_armed && pwm_left == 0 && pwm_right == 0);
+
+    /* 4. Brief all-black (< LIFT_CONFIRM_MS) during rescue does not falsely trigger LIFTED. */
+    start_bypass_rescue();
+    all_black_line();
+    for (unsigned i = 0; i < 20u; ++i) {
+        suggest((uint8_t)(10 + i), VISION_MAP_DRIVE, 0);
+    }
+    assert(run_state == DRIVING && motor_armed);
+    set_gray(0u, 0u);
+    advance(200u);
+    assert(run_state == DRIVING && motor_armed);
+
+    /* 5. Sustained lift-off (all-black >= LIFT_CONFIRM_MS) during rescue stops and disarms. */
+    all_black_line();
+    for (unsigned i = 0; i < (LIFT_CONFIRM_MS / SAMPLE_MS) + 5u && run_state == DRIVING; ++i) {
+        suggest((uint8_t)(40 + i), VISION_MAP_DRIVE, 0);
+    }
+    assert(run_state == LIFTED && !motor_armed && pwm_left == 0 && pwm_right == 0);
+}
+
 int main(void)
 {
+    test_estop_and_lift_stop();
     test_cross_contact();
     test_rescue_motor_protection_intact();
     test_realign();

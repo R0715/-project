@@ -29,6 +29,7 @@ MEMORY, MAP, SWEEP, SPIN = 8, 16, 32, 64
 SIDE, MAP_DRIVE, MAP_TURN = 0x80, 0x90, 0xA0
 MAP_WAIT = 0xB0
 REALIGN = 0xC0
+ESTOP = 0xD0
 OFFSET_INVALID = 127
 
 
@@ -61,7 +62,7 @@ def pack_vision_frame(decision: VisionDecision, seq: int) -> bytes:
     if decision.curve_ahead:
         flags |= FLAG_CURVE_AHEAD
     if decision.source:
-        if decision.line_valid or decision.source not in (MEMORY, MAP, SWEEP, SPIN, SIDE, MAP_DRIVE, MAP_TURN, MAP_WAIT, REALIGN):
+        if decision.line_valid or decision.source not in (MEMORY, MAP, SWEEP, SPIN, SIDE, MAP_DRIVE, MAP_TURN, MAP_WAIT, REALIGN, ESTOP):
             raise ValueError("ambiguous guide source")
         flags |= decision.source
     if decision.line_valid:
