@@ -15,7 +15,11 @@ import time
 import cv2
 import numpy as np
 
-from uart_proto import ESTOP, REALIGN, VisionDecision, SIDE, MAP_DRIVE, MAP_TURN, MAP_WAIT
+from uart_proto import (ESTOP, REALIGN, VisionDecision, SIDE, MAP_DRIVE, MAP_TURN,
+                        MAP_WAIT, OBS_LEFT, OBS_RIGHT)
+
+WEB_MODES = ('observe', 'live', 'rage')
+ASSIST_MODES = ('live', 'full', 'rage')
 
 ROOT = Path(__file__).parent
 COURSE = json.loads((ROOT/'course.json').read_text())
@@ -133,6 +137,25 @@ MAP_Z = LINE[:,0]+1j*LINE[:,1]
 HEADINGS = np.unwrap([tangent(i) for i in range(len(LINE))])
 
 
+def _course_pins():
+    # 赛场标定.zip / 障碍物底座坐标.csv, measured from the top left of
+    # the 2265 x 732 reference. The printed mat starts at y=3. Sides are
+    # OBSTACLE sides along the route, NOT the direction to steer.
+    layout = ((2010, 370, 'R'), (1605, 320, 'L'),
+              (1135, 405, 'R'), (570, 295, 'R'))
+    width, height = COURSE['size']
+    pins = []
+    for number, (u, v, side) in enumerate(layout, 1):
+        x, y = u * width / 2264, (v - 3) * height / 730
+        station, _ = nearest((x, y), 0, 0, len(LINE))
+        pins.append(dict(number=number, x=round(x, 1), y=round(y, 1),
+                         station=station, side=side))
+    return tuple(pins)
+
+
+RAGE_PINS = _course_pins()
+
+
 class CameraGeometry:
     """An approximate display projection until measured correspondences are supplied."""
     def __init__(self, file=None):
@@ -190,7 +213,7 @@ class Navigator:
         self.mode = mode
         self.web_modes = False
         # Unverified image measurements are display-only.
-        self.projected = bool(self.geo.calibrated or (mode in ('observe','live') and self.geo.H is not None))
+        self.projected = bool(self.geo.calibrated or (mode in WEB_MODES and self.geo.H is not None))
         self.disabled = set(disable)
         self.reset()
 
@@ -296,6 +319,8 @@ class Navigator:
             self.hand_start = None
             self.stable_hands = 0
             self.n_obstacle = 0
+            self.rage_pin = None
+            self.rage_passed = 0
             self.seen = 0
             self.landmarks = 0
             self.gray_ms = None
@@ -328,7 +353,7 @@ class Navigator:
     def switch_status(self, recording=False):
         with self.lock:
             reason = ''
-            if not self.web_modes or self.mode not in ('observe','live'):
+            if not self.web_modes or self.mode not in WEB_MODES:
                 reason = '只读设备'
             elif self.nav and not self.finished:
                 reason = '行驶中，模式已锁定'
@@ -341,11 +366,14 @@ class Navigator:
     def switch_mode(self, mode, token, recording=False):
         with self.lock:
             state = self.switch_status(recording)
-            if (mode not in ('observe','live') or not token or token != state['token']):
+            if (mode not in WEB_MODES or not token or token != state['token']):
                 return False
             if mode != self.mode:
                 self.mode = mode
-                self.projected = bool(self.geo.calibrated or (mode in ('observe','live') and self.geo.H is not None))
+                self.rage_pin = None
+                self.rage_passed = 0
+                self.side_basis = 'NONE'
+                self.projected = bool(self.geo.calibrated or (mode in WEB_MODES and self.geo.H is not None))
                 self.epoch += 1
                 self.token = secrets.token_hex(16)
                 self.camera_lost()
@@ -634,6 +662,11 @@ class Navigator:
             if n.phase not in (FOLLOW,CHECK) or n.recovery or (old and old.phase==CHECK and n.phase==FOLLOW):
                 self.side_votes.clear()
                 self.side_hint = 0
+            # A false CHECK that returns to FOLLOW must not consume a pin.
+            if n.phase == TURN_OUT and self.rage_pin is not None:
+                self.rage_passed = self.rage_pin
+            if n.phase != CHECK or n.recovery:
+                self.rage_pin = None
             if n.phase == CHECK and (not old or old.phase!=CHECK):
                 self.n_obstacle += 1
                 self.detail.update(side_source=None,bypass=None,retries=0)
@@ -1182,7 +1215,48 @@ class Navigator:
                     section=1+sum(j>=g for g in COURSE['gates']),
                     confirmed=len(votes)>=3 and self.error<110 and self.geo.calibrated)
 
+    def _preset_pin(self, now):
+        """Match the current CHECK to a surveyed obstacle, never initiate a turn."""
+        n = self.nav
+        if (not n or n.phase != CHECK or n.recovery or self.finished or
+                'map' in self.disabled or not 0 <= now - self.received <= .15 or
+                self.confidence not in ('HIGH', 'MEDIUM') or self._direction() != 'FORWARD'):
+            return None
+        # Station is measured in 10 mm steps. Use route progress, not the
+        # CHECK count (several checks can describe the very same object).
+        pin = next((p for p in RAGE_PINS if p['number'] > self.rage_passed
+                    and 0 < p['station'] - self.progress <= 55), None)
+        if not pin:
+            return None
+        left = pin['side'] == 'L'
+        near, free = (n.left, n.right) if left else (n.right, n.left)
+        # Mirror the STM32 CHECK thresholds. Unknown is 0, clear is 65535.
+        if min(n.ranges) == 0 or free < 250 or (n.front > 230 and near > 160):
+            return None
+        right, ahead = relative(self.pose, np.array([pin['x'], pin['y']]))
+        distance = hypot(right, ahead - self.geo.sonar)
+        # Allow for the base radius, photo estimate and localization error.
+        if ahead <= 0 or abs(distance - min(near, n.front)) > 125 + min(self.error, 155):
+            return None
+        return pin
+
     def _side(self, now):
+        side = self._live_side(now)
+        if self.mode != 'rage':
+            return side
+        self.rage_pin = None
+        pin = self._preset_pin(now)
+        if not pin:
+            return side
+        preset = OBS_LEFT if pin['side'] == 'L' else OBS_RIGHT
+        # A reliable live reading takes precedence over the photographed layout.
+        if side and side != preset:
+            return side
+        self.rage_pin = pin['number']
+        self.side_basis = 'PRESET'
+        return preset
+
+    def _live_side(self, now):
         side=self._local_side(now)
         self.side_basis=('SCAN_CONFIRM' if self.nav.phase==SCAN else 'LOCAL_LINE') if side else 'NONE'
         if side or not self.nav or self.nav.phase not in (CHECK,SCAN) or self.nav.recovery:
@@ -1520,7 +1594,7 @@ class Navigator:
                     self.curve_votes>=5 and 0<=now-self.curve_at<.18 and
                     self.path-self.curve_path<70 and self.streak>=3 and self.votes>=6 and
                     n and n.phase==FOLLOW and not n.recovery and n.mask in (8,12,16,24,48) and
-                    'map' not in self.disabled and self.mode in ('live','full') and
+                    'map' not in self.disabled and self.mode in ASSIST_MODES and
                     min(n.ranges)>=225 and self._pivot_clear(now))
 
     def _consensus(self,now,angle):
@@ -1700,7 +1774,7 @@ class Navigator:
             why = 'STOP'
         elif not nav_ok:
             why = 'NO_NAV'
-        elif self.mode not in ('live','full'):
+        elif self.mode not in ASSIST_MODES:
             why = 'OBSERVE'
         elif self._request_ready(now):
             self.proposal=self.stage=why='REALIGN'
@@ -1810,6 +1884,8 @@ class Navigator:
                 error=round(self.error),progress=self.progress,section=1+sum(
                     self.progress>=j for j in COURSE['gates']),
                 obstacles=[dict(o) for o in self.obstacles],seen=self.fov,
+                rage_pins=[dict(p) for p in RAGE_PINS] if self.mode == 'rage' else [],
+                rage_pin=self.rage_pin if valid else None,
                 memory=[xy(item[-1]) for buf in (self.gray,self.camera) for item in buf
                         if now-item[0]<.62 and self.path-item[1]<120 and
                         abs(wrap((self.raw[2] if len(item)==5 else self.pose[2])-item[2]))<.75],

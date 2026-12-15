@@ -20,6 +20,8 @@ details{padding:14px 18px}summary{cursor:pointer}pre{background:#102f33;color:#c
 #modePanel button{background:transparent;border-color:transparent}
 #modePanel button[aria-pressed=true]{color:white;background:#15695e}
 #modePanel #visionMode[aria-pressed=true]{background:#995116}
+#modePanel #rageMode[aria-pressed=true]{background:#663b97}
+@media(max-width:430px){#modePanel .tabs{width:100%;flex-wrap:nowrap}#modePanel button{flex:auto;padding:8px 2px;font-size:12px}}
 #modePanel button:disabled{cursor:default}
 #modePanel button[aria-pressed=false]:disabled{color:#718888}
 #modePanel button:enabled:hover{background:white;border-color:#a8c5c0}

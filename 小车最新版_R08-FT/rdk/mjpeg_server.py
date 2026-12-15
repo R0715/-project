@@ -12,6 +12,7 @@ from typing import Any, Deque, Dict, Optional
 
 from pathlib import Path
 from run_archive import RUN
+from navigation import WEB_MODES
 import cv2
 import numpy as np
 
@@ -199,7 +200,7 @@ class MjpegStreamServer:
                     request = json.loads(self.rfile.read(int(size)))
                 except (ValueError, OSError):
                     return self.send_error(400)
-                if not isinstance(request,dict) or request.get('mode') not in ('observe','live'):
+                if not isinstance(request,dict) or request.get('mode') not in WEB_MODES:
                     return self.send_error(400)
                 mode = request['mode']
                 token = self.headers.get('X-Mode-Token')

@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from mjpeg_server import MjpegStreamServer
-from navigation import Navigator
+from navigation import Navigator, WEB_MODES
 from run_archive import RunArchive
 from uart_proto import (
     OBS_CENTER,
@@ -698,7 +698,7 @@ def main() -> None:
     parser.add_argument("--save-video", type=str, default="", help="保存完整带标注视频路径，如 car_complete_annotated_v3.mp4")
     parser.add_argument("--preview-port", type=int, default=0, help="开启标注画面 MJPEG 预览端口（如 8080）")
     parser.add_argument("--print-stm32", action="store_true", help="将从串口收到的 STM32 回传日志同步打印到终端")
-    parser.add_argument('--mode',choices=['observe','live','full'],default='live')
+    parser.add_argument('--mode',choices=(*WEB_MODES, 'full'),default='live')
     parser.add_argument('--calibration', help="ground projection JSON")
     parser.add_argument('--disable',nargs='*',choices=['memory','map','sweep','spin'],default=[])
     parser.add_argument('--archive',default='runs',help="自动按趟保存，none 关闭")

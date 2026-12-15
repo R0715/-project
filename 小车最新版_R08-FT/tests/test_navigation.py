@@ -89,6 +89,15 @@ class Navigation(unittest.TestCase):
         n.web_modes=True
         token=status()['token']
         change('full',token,400)
+        change('rage',token,403,'http://other.invalid')
+        self.assertFalse(n.switch_mode('rage',token,recording=True))
+        change('rage',token,200)
+        self.assertEqual(status()['mode'],'rage')
+        with urlopen(base+'/telemetry',timeout=2) as r:
+            self.assertEqual(len(json.load(r)['nav']['rage_pins']),4)
+        change('live',token,409)
+        change('observe',status()['token'],200)
+        token=status()['token']
         change('live',token,403,'http://other.invalid')
         change('live','',409)
         n.receive('WAIT ALL_BLACK G=11111111 ST=AMBIG')
@@ -111,14 +120,17 @@ class Navigation(unittest.TestCase):
         n.transmit(sender,self.line,n.epoch)
         self.assertFalse(sender.send.call_args.args[0].line_valid)
         change('observe',token,409)
+        change('rage',token,409)
         n.receive(report(41,phase=11,allowed=1))
         self.assertTrue(n.transmit(sender,self.line,n.epoch)[1])
         self.assertFalse(sender.send.call_args.args[0].line_valid)
         n.receive('STOP FINISH')
         self.assertFalse(n.fault_stop)
         self.assertTrue(n.accept_log('STOP FINISH'))
+        change('rage',status()['token'],200)
         change('observe',status()['token'],200)
         self.assertEqual(status()['mode'],'observe')
+        self.assertFalse(n.snapshot()['rage_pins'])
 
     def test_silent_until_reset(self):
         n=Navigator('live',self.cal)
