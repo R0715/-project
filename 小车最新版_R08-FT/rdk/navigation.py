@@ -24,6 +24,8 @@ DOTS = np.array(COURSE['dots'])
 PHASES = "FOLLOW CHECK SCAN TURN_OUT SHIFT_OUT ALIGN PASS TURN_IN REJOIN STOPPED VERIFY RESCUE".split()
 SOURCES = {0:'LOCAL', 1:'LIVE', 2:'MEM', 4:'MAP', 8:'SWEEP', 16:'SPIN'}
 FOLLOW, CHECK, SCAN, TURN_OUT, VERIFY, RESCUE = 0, 1, 2, 3, 10, 11
+# Temporarily disabled per user request: never request a U-turn (REALIGN) from STM32.
+ALLOW_REALIGN = False
 
 
 @dataclass(frozen=True)
@@ -1347,6 +1349,8 @@ class Navigator:
 
     def _request_ready(self,now):
         # A centered stripe by itself can never initiate a U-turn.
+        if not ALLOW_REALIGN or 'realign' in self.disabled:
+            return False
         n=self.nav
         return bool(self.reverse_seen and self.sign<0 and self.fixed() and
                     self.seen>=8 and self.geo.calibrated and self.curve_sign==-1 and

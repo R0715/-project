@@ -116,7 +116,7 @@ int main(int argc, char **argv) {
         actions=set()
         j=320
         with subprocess.Popen([str(self.trace),'reverse'],stdin=subprocess.PIPE,stdout=subprocess.PIPE) as car:
-            with patch('navigation.time.monotonic') as clock:
+            with patch('navigation.ALLOW_REALIGN', True), patch('navigation.time.monotonic') as clock:
                 for data in car.stdout:
                     line=data.decode().strip()
                     v=Nav.parse(line)

@@ -89,3 +89,25 @@ class Map4(unittest.TestCase):
     def test_request_packet(self):
         d=VisionDecision(source=REALIGN,speed_hint=0)
         self.assertEqual(unpack_vision_frame(pack_vision_frame(d,251)),(d,251))
+
+    def test_realign_disabled_by_default(self):
+        n=Navigator('live')
+        j=320
+        head=wrap(tangent(j)+math.pi)
+        n.anchored=n.reverse_seen=n.geo.calibrated=True
+        n.pose=np.r_[LINE[j]-71*arrow(head),head]
+        n.raw=n.pose.copy()
+        n.sign=-1
+        n.progress,n.station,n.seen=j,j*10.,20
+        n.votes=10
+        n.curve_votes,n.curve_sign,n.streak=8,-1,6
+        n.curve_at=n.last_frame=n.received=1.0
+        n.curve_path=0.
+        n.good_nav=10
+        n.nav=Nav(5000,0,0,24,0,0,0,0,0,0,0,0,0,900,900,900)
+        rear=n.pose.copy()
+        rear[:2]-=180*arrow(head)
+        n.clear.append((.5,rear))
+        n.error=35.
+        self.assertFalse(n._request_ready(1.0))
+        self.assertEqual(n.command(1.0).source, 0)
