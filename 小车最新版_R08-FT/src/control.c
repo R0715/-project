@@ -1,4 +1,5 @@
 #include "control.h"
+#include "speed_profile.h"
 #include "car_config.h"
 #include "gray.h"
 #include "sys_tick.h"
@@ -145,7 +146,7 @@ typedef struct {
     GuideReason pause_reason;
     int32_t last_l, last_r, drift;
     int8_t direction;
-    uint8_t side_seq, side_seen;
+    uint8_t side_seq, side_seen, side_source, side_pin;
     bool side_confirmed;
     uint32_t side_ms;
 } SearchBudget;
@@ -228,13 +229,45 @@ void SysTick_Handler(void)
     }
 }
 
+static uint32_t speed_word = SPEED_STABLE;
+static uint8_t speed_percent(unsigned field)
+{
+    return (uint8_t)(speed_pwm(speed_word, field) / 10);
+}
+
 static void apply_track_profile(void)
 {
-    config.base_percent = TRACK_BASE_PERCENT;
-    config.max_percent = TRACK_MAX_PERCENT;
-    config.curve_min_base_percent = CURVE_MIN_BASE_PERCENT;
+    config.base_percent = speed_percent(SPD_BASE);
+    config.max_percent = speed_percent(SPD_MAX);
+    config.curve_min_base_percent = speed_percent(SPD_CURVE);
     config.kp = 0.20f;
     config.kd = 0.002f;
+}
+
+/* One complete profile per packet. Require two distinct arrivals in WAIT.
+ * Never write flash or change the profile while armed or on the launch bar. */
+static void accept_speed(uint32_t now)
+{
+    static uint32_t candidate, at;
+    VisionSnapshot f;
+    VisionUart_GetSnapshot(&f);
+    const VisionDecision *d = &f.latest;
+    if (line.black_mask == 255u || d->flags != VISION_SPEED ||
+        !VisionUart_IsFresh(&f, now, 150u)) {
+        if (line.black_mask == 255u || d->flags != VISION_SPEED) candidate = 0;
+        return;
+    }
+    const uint32_t w = ((uint32_t)d->speed_hint << 24) | ((uint32_t)d->obs_side << 16) |
+                       ((uint32_t)(uint8_t)d->line_offset << 8) | d->seq;
+    if (!speed_valid(w) || w == speed_word) { candidate = 0; return; }
+    if (candidate != w || now - at > 1400u) {
+        candidate = w;
+        at = f.last_rx_ms;
+    } else if (f.last_rx_ms != at) {
+        speed_word = w;
+        apply_track_profile();
+        candidate = 0;
+    }
 }
 
 void Control_Init(void)
@@ -592,11 +625,12 @@ static bool line_ready_to_track(uint32_t now, bool valid_line, uint8_t limit)
         if (line.black_mask != 0u) {
             suspend_vision(now);
         } else {
-            request_vision(now, PROBE_PWM_PERCENT);
+            request_vision(now, speed_percent(SPD_PROBE));
         }
         /* Both entry paths use the same gray verification and sonar guards. */
 #if PA6_AVOIDANCE
         if (vision.mode == VIS_STEER || vision.reason == GUIDE_WAIT) {
+            avoidance.contact = (RescueContact){0};
             avoidance.phase = AVOID_RESCUE;
             avoidance.phase_ms = wait_since_ms;
             avoidance.cross.active = avoidance.cross.advancing = false;
@@ -669,16 +703,25 @@ static void read_side(uint32_t now)
     VisionUart_GetSnapshot(&f);
     const VisionDecision *d = &f.latest;
     avoidance.visual_bypass = 0;
+    avoidance.preset_confirmed = false;
+    const bool preset = d->flags == VISION_PRESET && avoidance.phase == AVOID_CHECK;
+    const uint8_t pin = (uint8_t)d->line_offset;
+    const bool numbered = preset && pin >= 1u && pin <= 4u &&
+        d->obs_side == (pin == 2u ? VISION_OBS_LEFT : VISION_OBS_RIGHT);
+    avoidance.preset_pin = 0;
     if (!VisionUart_IsFresh(&f, now, 130) || now-f.last_rx_ms >= now-avoidance.phase_ms ||
-        d->flags != VISION_SIDE || d->speed_hint || d->line_offset != VISION_UART_OFFSET_INVALID ||
+        (!preset && d->flags != VISION_SIDE) || d->speed_hint || (!numbered && pin != VISION_UART_OFFSET_INVALID) ||
         (d->obs_side != VISION_OBS_LEFT && d->obs_side != VISION_OBS_RIGHT)) {
         search.side_confirmed = false;
         search.side_seen = 0;
         return;
     }
-    if (search.side_seen != d->obs_side || now-search.side_ms > 130u ||
+    if (search.side_pin != pin || search.side_source != d->flags || search.side_seen != d->obs_side ||
+        now-search.side_ms > 130u || now-search.side_ms >= now-avoidance.phase_ms ||
         (uint8_t)(d->seq-search.side_seq) >= 128u) {
         search.side_confirmed = false;
+        search.side_source = d->flags;
+        search.side_pin = pin;
         search.side_seen = d->obs_side;
         search.side_seq = d->seq;
         search.side_ms = f.last_rx_ms;
@@ -687,7 +730,11 @@ static void read_side(uint32_t now)
         search.side_seq = d->seq;
         search.side_ms = f.last_rx_ms;
     }
-    if (search.side_confirmed) avoidance.visual_bypass = d->obs_side == VISION_OBS_LEFT ? 1 : -1;
+    if (search.side_confirmed) {
+        avoidance.visual_bypass = d->obs_side == VISION_OBS_LEFT ? 1 : -1;
+        avoidance.preset_confirmed = preset;
+        avoidance.preset_pin = numbered ? pin : 0u;
+    }
 }
 
 /* The first angular target is a hard encoder limit. Repeated packets
@@ -824,6 +871,7 @@ static bool accept_realign(uint32_t now)
     reset_track_smooth();
     corner = (CornerState){0};
     avoidance.phase = AVOID_RESCUE;
+    avoidance.contact = (RescueContact){0};
     avoidance.phase_ms = avoidance.rescue_start = now;
     avoidance.ordinary_search = avoidance.extended_search = avoidance.realigning = true;
     avoidance.left_origin = false;
@@ -864,6 +912,7 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
     avoidance.cross.enabled = avoidance.phase == AVOID_RESCUE && avoidance.extended_search &&
         !avoidance.realigning && !long_approach && completed_bypasses < COURSE_BYPASSES &&
         !finish_pending && left_start_bar;
+    avoidance.speed_word = speed_word;
     const AvoidancePhase previous_phase = avoidance.phase;
     if (previous_phase == AVOID_CHECK || previous_phase == AVOID_SCAN) read_side(now);
     AvoidanceCommand command = obstacle_avoidance_step(&avoidance, now, left_mm, right_mm, &line);
@@ -1000,11 +1049,12 @@ static float slew_float(float current, float target, float max_up, float max_dow
 
 static void clamp_track_pair(int32_t *left, int32_t *right, uint16_t track_limit)
 {
-    const int32_t limit = track_limit < TRACK_MAX_PWM ? (int32_t)track_limit : TRACK_MAX_PWM;
+    const int32_t cap = speed_pwm(speed_word, SPD_MAX);
+    const int32_t limit = track_limit < cap ? (int32_t)track_limit : cap;
     if (*left < 0) *left = 0;
-    else if (*left > TRACK_MAX_PWM) *left = TRACK_MAX_PWM;
+    else if (*left > cap) *left = cap;
     if (*right < 0) *right = 0;
-    else if (*right > TRACK_MAX_PWM) *right = TRACK_MAX_PWM;
+    else if (*right > cap) *right = cap;
     const int32_t peak = *left > *right ? *left : *right;
     if (peak > limit && peak > 0) {
         *left = *left * limit / peak;
@@ -1051,9 +1101,9 @@ static void smooth_track_pwm(uint32_t now, uint16_t track_limit, bool boost_left
     track_smooth.filtered_rate = rate;
     track_smooth.last_ms = now;
 
-    const float cruise_pm = (float)(boost_left_curve ? POST_OBS4_BASE_PERCENT : TRACK_BASE_PERCENT) * 10.0f;
-    const float max_pm = (float)TRACK_MAX_PERCENT * 10.0f;
-    const float curve_min_pm = (float)(boost_left_curve ? POST_OBS4_CURVE_MIN_PERCENT : CURVE_MIN_BASE_PERCENT) * 10.0f;
+    const float cruise_pm = (float)(boost_left_curve ? speed_percent(SPD_BOOST) : speed_percent(SPD_BASE)) * 10.0f;
+    const float max_pm = (float)speed_percent(SPD_MAX) * 10.0f;
+    const float curve_min_pm = (float)(boost_left_curve ? POST_OBS4_CURVE_MIN_PERCENT : speed_percent(SPD_CURVE)) * 10.0f;
     const float offset = ctrl_error < 0.0f ? -ctrl_error : ctrl_error;
     const float abs_rate = rate < 0.0f ? -rate : rate;
     float base_pm = cruise_pm;
@@ -1138,6 +1188,7 @@ void Control_Step(uint32_t now)
             all_black_pending = false;
             return;
         }
+        accept_speed(now);
         start_if_all_black(now);
         now = last_control_ms;
     }
@@ -1166,7 +1217,7 @@ void Control_Step(uint32_t now)
         lift_pending = false;
     }
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
-    uint16_t track_limit = TRACK_MAX_PWM;
+    uint16_t track_limit = (uint16_t)speed_pwm(speed_word, SPD_MAX);
     bool post_obs4_boost = false;
     if (!avoidance_allows_track(now, raw, &track_limit, &post_obs4_boost)) {
         return;
@@ -1177,7 +1228,7 @@ void Control_Step(uint32_t now)
     }
     if (!left_start_bar && now - drive_started_ms < START_LAUNCH_MAX_MS) {
         ambiguous_pending = false;
-        uint8_t launch = TRACK_BASE_PERCENT;
+        uint8_t launch = speed_percent(SPD_BASE);
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
         if ((unsigned)launch * 10u > track_limit) {
             launch = (uint8_t)(track_limit / 10u);
@@ -1283,7 +1334,7 @@ void Control_Step(uint32_t now)
         return;
     }
     ambiguous_pending = false;
-    uint8_t probe_limit = PROBE_PWM_PERCENT;
+    uint8_t probe_limit = speed_percent(SPD_PROBE);
 #if PA6_AVOIDANCE
     if (track_limit < 10u * probe_limit) probe_limit = (uint8_t)(track_limit / 10u);
 #endif
@@ -1303,9 +1354,9 @@ void Control_Step(uint32_t now)
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
         const uint8_t outer_percent = (post_obs4_boost && corner.direction == CORNER_LEFT)
             ? POST_OBS4_CORNER_LEFT_PERCENT
-            : CORNER_OUTER_PERCENT;
+            : speed_percent(SPD_CORNER);
 #else
-        const uint8_t outer_percent = CORNER_OUTER_PERCENT;
+        const uint8_t outer_percent = speed_percent(SPD_CORNER);
 #endif
         uint8_t left = corner.direction == CORNER_RIGHT ? outer_percent : 0u;
         uint8_t right = corner.direction == CORNER_LEFT ? outer_percent : 0u;
@@ -1327,7 +1378,7 @@ void Control_Step(uint32_t now)
     smooth_track_pwm(now, track_limit, post_obs4_boost, &left_pm, &right_pm);
 #else
     check_encoders(now);
-    smooth_track_pwm(now, TRACK_MAX_PWM, false, &left_pm, &right_pm);
+    smooth_track_pwm(now, (uint16_t)speed_pwm(speed_word, SPD_MAX), false, &left_pm, &right_pm);
 #endif
     set_drive_pwm_pm(left_pm, right_pm);
 }
@@ -1338,6 +1389,7 @@ ControlStatus Control_Status(void)
     const bool driving = run_state == DRIVING;
     const bool acting = driving && guide.allowed && vision.mode == VIS_STEER;
     return (ControlStatus){
+        .speed_word = speed_word,
         .state = run_state, .direction = corner.direction, .recovery = recovery_phase,
         .vision = acting ? VIS_STEER : VIS_PASSIVE,
         .guide_allowed = driving && guide.allowed,

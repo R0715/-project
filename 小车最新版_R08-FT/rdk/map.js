@@ -38,6 +38,9 @@ function located(n){
 function estimated(n){
   return !!(n.anchored&&n.pose&&n.estimate!==false&&n.pose[0]>=0&&n.pose[0]<=6200&&n.pose[1]>=0&&n.pose[1]<=2000)
 }
+function outOfBounds(n){
+  return !!(n.anchored&&n.pose&&n.estimate!==false&&(n.pose[0]<0||n.pose[0]>6200||n.pose[1]<0||n.pose[1]>2000))
+}
 const sideLabel=o=>({L:'左',R:'右'})[o.side]||'?'
 function updateSides(n){
   const pins=n?.rage_pins||[], measured=(n?.obstacles||[]).filter(o=>o.track)
@@ -52,7 +55,9 @@ function draw(){
   if(!course||!canvas.clientWidth)return
   const n=current||{}, pose=n.pose, fixed=estimated(n)
   const dpr=Math.min(2,window.devicePixelRatio||1),w=canvas.clientWidth,h=canvas.clientHeight
-  canvas.width=w*dpr;canvas.height=h*dpr;cx.scale(dpr,dpr)
+  const cw=Math.round(w*dpr),ch=Math.round(h*dpr)
+  if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch}
+  cx.setTransform(dpr,0,0,dpr,0,0);cx.clearRect(0,0,w,h)
   const z=local&&fixed?Math.min(w/1350,h/1100):Math.min((w-16)/6200,(h-12)/2000)
   cx.translate(w/2,h/2);cx.scale(z,z)
   if(local&&fixed){cx.rotate(-Math.PI/2-pose[2]*Math.PI/180);cx.translate(-pose[0],-pose[1])}
@@ -64,7 +69,7 @@ function draw(){
     for(const [x,y] of arr)cx.lineTo(x,y)
     cx.stroke();cx.setLineDash([])
   }
-  const dot=(p,r,color)=>{cx.fillStyle=color;cx.beginPath();cx.arc(...p,r,0,2*Math.PI);cx.fill()}
+  const dot=(p,r,color)=>{cx.fillStyle=color;cx.beginPath();cx.arc(p[0],p[1],r,0,2*Math.PI);cx.fill()}
   cx.fillStyle='#fff';cx.fillRect(0,0,6200,2000)
   if(visible('base')&&bg.naturalWidth){
     cx.globalAlpha=.44;cx.drawImage(bg,...course.crop,0,0,6200,2000);cx.globalAlpha=1
@@ -124,7 +129,20 @@ function draw(){
     cx.fillStyle=c;cx.font='bold '+12/z+'px sans-serif'
     cx.fillText(h.sign>0?'正':'逆',x+6/z,y-6/z)
   }
-  if(!fixed){drawObstacles();return}
+  if(!fixed){
+    drawObstacles()
+    if(outOfBounds(n)){
+      const clamped=[Math.max(40,Math.min(6160,pose[0])),Math.max(40,Math.min(1960,pose[1]))]
+      if(n.last_fix)path([n.last_fix,clamped],'#d3453e',1.5,[3,5])
+      cx.save();cx.translate(...clamped);cx.rotate(pose[2]*Math.PI/180);cx.scale(1/z,1/z)
+      cx.beginPath();cx.moveTo(15,0);cx.lineTo(-10,-9);cx.lineTo(-6,0);cx.lineTo(-10,9);cx.closePath()
+      cx.lineWidth=2;cx.strokeStyle='white';cx.stroke();cx.fillStyle='#d3453e';cx.fill();cx.restore()
+      cx.save();cx.translate(...clamped);cx.scale(1/z,1/z)
+      cx.fillStyle='#d3453e';cx.font='bold 11px sans-serif';cx.textAlign='center'
+      cx.fillText('越界',0,-16);cx.restore()
+    }
+    return
+  }
   const p=pose.slice(0,2)
   if(visible('uncertainty'))dot(p,n.error,'#1682ff30')
   if(visible('scan'))for(const [deg,,x=p[0],y=p[1]] of n.scan||[]){
@@ -161,7 +179,7 @@ Object.assign(codes,{
   CONFIRM:'等两帧确认',DELAY:'未到时机',EXPIRED:'记忆过期',GRAY_OK:'灰度验线成功',
   UNLOCALIZED:'定位不足',OBSTACLE:'正前方障碍',SCANNING:'扫线进行中',OBSERVE:'观察模式',STOP:'已停车'
 })
-const rageSources={...codes,VISION:'按 RDK 建议直转',RECHECK:'超声复核后按 RDK 建议'}
+const rageSources={...codes,PRESET:'按标定点直接绕行',SONAR:'超声直转',VISION:'按 RDK 建议直转',RECHECK:'超声复核后按 RDK 建议'}
 const stratState={ACTIVE:'已给出建议',READY:'可用',DISABLED:'已禁用',BLOCKED:'拦截'}
 function strategyText(strat){
   if(!strat)return '—'
@@ -188,16 +206,21 @@ function eventText(line,mode){
   return name?name+' · '+line:line
 }
 function render(n,v={},s={},logs=[]){
-  current=n;draw()
+  current=n
+  try{draw()}catch(err){
+    console.error('地图绘制失败',err)
+    put('quality','地图绘制失败')
+    return
+  }
   const mode={observe:'观察模式',full:'视觉辅助模式',live:'视觉辅助模式',rage:'狂暴模式'}[n.mode]
   const owner=n.ended?'STOP':n.online?n.source:s.stopped?'STOP':s.fresh?s.owner:'WAIT'
   put('mode',mode||'只读');put('authority',explain(owner,control))
   const cities=['西安','敦煌','喀什','巴格达','罗马']
-  put('stage',estimated(n)?'第 '+n.section+' 段 · '+cities[n.section-1]+' → '+cities[n.section]:n.ms?'保留历史 · 等待定位':'等待起点定位')
+  const fixed=estimated(n), oob=outOfBounds(n)
+  put('stage',fixed?'第 '+n.section+' 段 · '+cities[n.section-1]+' → '+cities[n.section]:oob?'里程计越界 · 等待重锁':n.ms?'保留历史 · 等待定位':'等待起点定位')
   put('quality',(({FIX:'融合定位',DR:'里程推算 · 虚线',FROZEN:'位置冻结',UNKNOWN:'未定位'})[n.quality]||'历史记录')+' · '+(n.calibrated?'相机已标定':'相机未核验'))
   put('time',n.ms?'T + '+((n.run_ms??n.ms)/1000).toFixed(2)+' s':n.ended||s.stopped?'已停车':'待发车')
   updateStopwatch(n,s)
-  const fixed=estimated(n)
   const fix=n.correction
   paint('stats',{
     '行驶方向':({FORWARD:'正向',SUSPECT:'疑似逆行',REVERSE:'逆向',UNKNOWN:'方向待确认'})[n.direction]||'未记录',
@@ -205,7 +228,7 @@ function render(n,v={},s={},logs=[]){
     '轮程 · mm':n.path_mm??'—',
     '正反候选 · 分数越低越好':(n.hypotheses||[]).map(h=>(h.sign>0?'正 ':'逆 ')+h.score).join(' / ')||'—',
     '最近定位事件':fix?(fix.reason==='CURVE'?'曲线修正 ':'拒绝跳变 ')+fix.mm+' mm / '+fix.deg+'°':'—',
-    '轴心 X / Y · mm':fixed?n.pose.slice(0,2).join(' / '):'—','航向 · 右为 0°':fixed?n.pose[2]+'°':'—','预计误差尺度':fixed?n.error+' mm':'—','视觉横向修正':n.delta==null?'—':n.delta+' mm','视觉匹配 / 地标':(n.matches||0)+' / '+(n.landmarks||0),'已确认 / 候选':(n.obstacles||[]).filter(a=>a.confirmed).length+' / '+(n.obstacles||[]).filter(a=>!a.confirmed).length})
+    '轴心 X / Y · mm':fixed?n.pose.slice(0,2).join(' / '):oob?n.pose.slice(0,2).join(' / ')+' (越界)':'—','航向 · 右为 0°':(fixed||oob)?n.pose[2]+'°':'—','预计误差尺度':(fixed||oob)?n.error+' mm':'—','视觉横向修正':n.delta==null?'—':n.delta+' mm','视觉匹配 / 地标':(n.matches||0)+' / '+(n.landmarks||0),'已确认 / 候选':(n.obstacles||[]).filter(a=>a.confirmed).length+' / '+(n.obstacles||[]).filter(a=>!a.confirmed).length})
   updateSides(n)
   const bits=(n.ended?s.gray:null)||n.mask||s.gray||'--------'
   $('channels').replaceChildren(...[...bits].map((a,i)=>{
@@ -348,10 +371,11 @@ async function load(){
 $('runs').onchange=load
 function mode(isReplay){
   serial++;preload=null;film.hidden=true;$('cam').hidden=isReplay;put('empty','等待画面')
-  replay=isReplay;generation++;halt();paused=false;clear=0;put('pause','暂停滚动')
+  replay=isReplay;generation++;halt();paused=false;clear=0;trailSeq=null;savedTrail=[];put('pause','暂停滚动')
   $('live').classList.toggle('selected',!replay);$('history').classList.toggle('selected',replay)
   $('playback').hidden=!replay
   $('modePanel').hidden=replay
+  $('speedPanel').hidden=replay||!speedSaved
   stopClockTick()
   updateSwitch(null)
   updateEstop(null)
@@ -379,14 +403,12 @@ function formatClock(ms){
   const m=Math.floor(total/60000),s=Math.floor((total%60000)/1000),cs=Math.floor((total%1000)/10)
   return String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')+'.'+String(cs).padStart(2,'0')
 }
-let clockState={state:'idle',runMs:0,at:0,raf:0}
-function stopClockTick(){if(clockState.raf){cancelAnimationFrame(clockState.raf);clockState.raf=0}}
+let clockState={state:'idle',runMs:0,at:0,timer:0}
+function stopClockTick(){if(clockState.timer){clearInterval(clockState.timer);clockState.timer=0}}
 function tickStopwatch(){
-  clockState.raf=0
-  if(replay||clockState.state!=='running')return
+  if(replay||clockState.state!=='running'){stopClockTick();return}
   const elapsed=clockState.runMs+Math.min(350,Math.max(0,performance.now()-clockState.at))
   put('timerClock',formatClock(elapsed))
-  clockState.raf=requestAnimationFrame(tickStopwatch)
 }
 function updateStopwatch(n,s){
   const ev=n.event||s.state||n.state||''
@@ -403,18 +425,19 @@ function updateStopwatch(n,s){
   if(st==='running'&&!replay&&n.online){
     clockState.state='running';clockState.runMs=rawMs;clockState.at=performance.now()
     put('timerClock',formatClock(rawMs))
-    if(!clockState.raf)clockState.raf=requestAnimationFrame(tickStopwatch)
+    if(!clockState.timer)clockState.timer=setInterval(tickStopwatch,100)
   }else{
     stopClockTick()
     clockState.state=st;clockState.runMs=rawMs
     put('timerClock',formatClock(st==='idle'?0:rawMs))
   }
 }
-let switchState=null,pending=false,revision=0,logId='',savedLogs=[],notice='',noticeUntil=0
-let estopState=null,estopSending=false,estopAckUntil=0
+let switchState=null,pending=false,revision=0,logId='',savedLogs=[],trailSeq=null,savedTrail=[],notice='',noticeUntil=0
+let estopState=null,estopSending=false,estopRequested=0,estopError=false
 const choices={observe:$('observeMode'),live:$('visionMode'),rage:$('rageMode')}
 function updateSwitch(state){
   switchState=state
+  drawSpeed()
   for(const [key,button] of Object.entries(choices)){
     button.setAttribute('aria-pressed',String(state?.mode===key))
     button.disabled=!!(replay||pending||!state?.token||state.mode===key)
@@ -427,23 +450,30 @@ function updateEstop(state){
   estopState=state
   const btn=$('estop')
   btn.hidden=replay
-  const ack=Date.now()<estopAckUntil
-  const active=!!(estopSending||state?.active||ack)
-  btn.classList.toggle('active',active)
-  btn.disabled=!!(replay||estopSending||!state?.available)
-  btn.textContent=estopSending?'急停中…':state?.active||ack?'已发送急停':'急停'
+  // A rendering error or missing telemetry must never prevent a live POST.
+  const confirmed=!!state?.confirmed
+  if(confirmed){estopRequested=0;estopError=false}
+  const waiting=!!estopRequested && !confirmed
+  btn.classList.toggle('active',!!(estopSending||waiting||confirmed||state?.active))
+  btn.disabled=replay||estopSending
+  btn.textContent=estopSending?'发送中…':'急停'
+  put('estopStatus',replay?'':confirmed?'STM32 已确认急停':
+    estopSending?'正在请求急停':estopError?'发送异常，未确认停车，请切断动力':
+    waiting&&Date.now()-estopRequested>=1500?'未确认停车，请切断动力':
+    waiting||state?.active?'已请求，等待 STM32 确认':
+    state?.available===false?'串口不可用':'')
 }
 $('estop').onclick=async()=>{
-  if(replay||estopSending||!estopState?.available)return
-  estopSending=true;updateEstop(estopState)
+  if(replay||estopSending)return
+  estopSending=true;estopError=false;estopRequested=Date.now()
+  updateEstop(null)
+  setTimeout(()=>updateEstop(estopState),1550)
   try{
-    const r=await fetch('/estop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(2500)})
-    if(!r.ok)throw Error(r.status)
-    estopAckUntil=Date.now()+2000
+    const r=await fetch('/estop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal:AbortSignal.timeout(1200)})
+    const result=await r.json()
+    if(!r.ok||!result.ok||!result.serial)throw Error('serial')
   }catch{
-    notice='急停发送失败，请检查与开发板的连接'
-    noticeUntil=Date.now()+3500
-    updateSwitch(switchState)
+    estopError=true
   }finally{
     estopSending=false;updateEstop(estopState)
   }
@@ -463,20 +493,115 @@ for(const [key,button] of Object.entries(choices))button.onclick=async()=>{
     pending=false;revision++;updateSwitch(null)
   }
 }
+// Speed selection and operating mode are independent. Never overwrite unsaved edits on a poll.
+let speedSchema=null, speedSaved=null, speedDraft=[], speedBusy=false, speedMessage=''
+const sameSpeed=(a,b)=>!!a&&!!b&&a.length===b.length&&a.every((v,i)=>v===b[i])
+function speedName(values){
+  return Object.keys(speedSchema.presets).find(k=>sameSpeed(values,speedSchema.presets[k]))||'自定义'
+}
+function drawSpeed(){
+  if(!speedSchema||!speedSaved)return
+  const saved=speedSaved, dirty=!sameSpeed(speedDraft,saved.values)
+  const locked=speedBusy||replay||!saved.writable||!switchState?.token||pending
+  const summary=(!switchState?'等待连接 · ':'')+speedName(saved.values)+' · '+(!switchState?'状态待核对':saved.confirmed?'STM32 已确认':'已保存，待主控确认')
+  put('speedSummary',summary)
+  $('speedSummary').classList.toggle('warn',!saved.confirmed)
+  $('speedSave').disabled=locked||!dirty
+  $('speedUndo').disabled=!dirty||speedBusy
+  const issue=speedMessage||saved.error
+  put('speedHint',issue||(locked?(switchState?.reason||'等待可写状态'):
+    dirty?'有未保存修改':saved.confirmed?'参数已生效':'请在非全黑待机状态等待主控回执'))
+  $('speedHint').classList.toggle('warn',!!issue)
+  for(const b of $('speedChoices').children){
+    b.hidden=b.textContent==='自定义'&&!saved.custom
+    b.disabled=locked
+    b.classList.toggle('selected',b.textContent===speedName(speedDraft))
+  }
+  Array.from($('speedFields').children).forEach((row,i)=>{
+    const input=row.querySelector('input')
+    input.disabled=locked
+    if(+input.value!==speedDraft[i])input.value=speedDraft[i]
+    row.querySelector('output').textContent=speedDraft[i]/10+'%'
+  })
+}
+function chooseSpeed(values){
+  speedMessage='';speedDraft=values.slice();drawSpeed()
+}
+function syncSpeed(state){
+  if(!speedSchema||!state)return
+  if(!speedSaved||sameSpeed(speedDraft,speedSaved.values))speedDraft=state.values.slice()
+  speedSaved=state
+  $('speedPanel').hidden=replay
+  drawSpeed()
+}
+async function initSpeed(){
+  const schema=await get('/speed')
+  if(!Array.isArray(schema.fields))return
+  speedSchema=schema
+  for(const name of [...Object.keys(schema.presets),'自定义']){
+    const b=document.createElement('button')
+    b.textContent=name
+    b.onclick=()=>chooseSpeed(schema.presets[name]||speedSaved.custom)
+    $('speedChoices').append(b)
+  }
+  schema.fields.forEach(([key,label,min,max],i)=>{
+    const row=document.createElement('label'), input=document.createElement('input')
+    Object.assign(input,{type:'range',id:'speed-'+key,min,max,step:10})
+    input.oninput=()=>{speedDraft[i]=+input.value;speedMessage='';drawSpeed()}
+    row.append(label,document.createElement('output'),input)
+    $('speedFields').append(row)
+  })
+  syncSpeed(schema)
+}
+$('speedUndo').onclick=()=>chooseSpeed(speedSaved.values)
+$('speedSave').onclick=async()=>{
+  if(replay||speedBusy||!switchState?.token)return
+  speedBusy=true;speedMessage='';drawSpeed()
+  const token=switchState.token
+  try{
+    const r=await fetch('/speed',{method:'POST',headers:{'Content-Type':'application/json','X-Mode-Token':token},
+      body:JSON.stringify({values:speedDraft}),signal:AbortSignal.timeout(3000)})
+    if(!r.ok){
+      speedMessage=r.status===400?(await r.json()).error:r.status===409?'车辆状态已变化，请停车后重试':'保存失败，请检查板端存储'
+      return
+    }
+    revision++;updateSwitch(null);syncSpeed(await r.json())
+  }catch{speedMessage='未收到保存结果，请检查连接'}
+  finally{speedBusy=false;drawSpeed()}
+}
+async function loadSpeed(){
+  try{await initSpeed()}
+  catch{if(!speedSchema)setTimeout(loadSpeed,4000)}
+}
+loadSpeed()
 async function poll(){
   const version=revision,tab=generation
   if(!replay)try{
-    const d=await get('/telemetry'+(logId?'?seen='+logId:''))
+    const q=[]
+    if(logId)q.push('seen='+logId)
+    if(trailSeq!=null)q.push('trail_from='+trailSeq)
+    const d=await get('/telemetry'+(q.length?'?'+q.join('&'):''))
     if(!replay&&tab===generation&&version===revision&&!pending){
-      if(d.logs){savedLogs=d.logs;logId=d.log_id||''}
-      updateSwitch(d.switch)
       updateEstop(d.estop)
+      if(d.logs){savedLogs=d.logs;logId=d.log_id||''}
+      const nav=d.nav||{}
+      if(nav.trail_seq!=null){
+        if(nav.trail_reset||trailSeq==null)savedTrail=nav.trail||[]
+        else if(nav.trail?.length){
+          savedTrail.push(...nav.trail)
+          if(savedTrail.length>1600)savedTrail=savedTrail.slice(-1600)
+        }
+        trailSeq=nav.trail_seq
+        nav.trail=savedTrail
+      }
+      updateSwitch(d.switch)
+      syncSpeed(d.speed)
       put('link','● 已连接')
       const r=d.record
       put('rec',!r?'录像关闭':r.error?'写入异常 · '+r.error:(r.key?'● 记录中':'录像就绪')+' · 丢帧 '+r.drops)
-      render(d.nav||{},d.vision,d.stm32,savedLogs)
+      render(nav,d.vision,d.stm32,savedLogs)
     }
-  }catch{if(!replay){stopClockTick();updateSwitch(null);updateEstop(null);put('link','连接中断');put('authority','数据过期')}}
+  }catch{if(!replay){trailSeq=null;stopClockTick();updateSwitch(null);updateEstop(null);put('link','连接中断');put('authority','数据过期')}}
   setTimeout(poll,200)
 }
 live();poll()

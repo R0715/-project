@@ -30,6 +30,7 @@ SIDE, MAP_DRIVE, MAP_TURN = 0x80, 0x90, 0xA0
 MAP_WAIT = 0xB0
 REALIGN = 0xC0
 ESTOP = 0xD0
+PRESET = 0xE0  # surveyed obstacle side, CHECK only
 OFFSET_INVALID = 127
 
 
@@ -62,7 +63,7 @@ def pack_vision_frame(decision: VisionDecision, seq: int) -> bytes:
     if decision.curve_ahead:
         flags |= FLAG_CURVE_AHEAD
     if decision.source:
-        if decision.line_valid or decision.source not in (MEMORY, MAP, SWEEP, SPIN, SIDE, MAP_DRIVE, MAP_TURN, MAP_WAIT, REALIGN, ESTOP):
+        if decision.line_valid or decision.source not in (MEMORY, MAP, SWEEP, SPIN, SIDE, MAP_DRIVE, MAP_TURN, MAP_WAIT, REALIGN, ESTOP, PRESET):
             raise ValueError("ambiguous guide source")
         flags |= decision.source
     if decision.line_valid:
@@ -109,6 +110,17 @@ class VisionUartSender:
             if serial is None:
                 raise RuntimeError("缺少 pyserial，无法打开串口")
             self.ser = serial.Serial(port, baudrate=baudrate, timeout=0.05)
+
+    def send_speed(self, word: int) -> None:
+        # Dedicated WAIT-only frame, not a motion packet. The 30-bit word
+        # occupies speed/obstacle/offset/sequence in big endian order.
+        if not 0 < word <= (1 << 30):
+            raise ValueError('invalid speed word')
+        a,b,c,d = word.to_bytes(4,'big')
+        raw = FRAME_HEADER + bytes([a,b,c,0xF0,d,a^b^c^0xF0^d])
+        with self._write_lock:
+            if self.ser is None or self.ser.write(raw) != len(raw):
+                raise OSError('speed frame not sent')
 
     def send(self, decision: VisionDecision) -> bytes:
         frame = pack_vision_frame(decision, self.seq)

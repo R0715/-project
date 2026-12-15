@@ -63,6 +63,30 @@ class Navigation(unittest.TestCase):
         self.nav.receive(report(1400+n*40,1957,1972,0,11,1,dist=dist),now)
         return self.nav.decide(self.blank,[],now=now+dt)
 
+    def test_estop_http(self):
+        from uart_proto import VisionUartSender, ESTOP
+        server=MjpegStreamServer('127.0.0.1',0)
+        server.navigator=Navigator('live',self.cal)
+        server.sender=VisionUartSender('none')
+        server.start()
+        self.addCleanup(server.stop)
+        base='http://127.0.0.1:%s'%server._server.server_port
+        req=Request(base+'/estop', b'{}', {'Content-Type':'application/json','Origin':base})
+        with self.assertRaises(HTTPError) as exc:
+            urlopen(req,timeout=2)
+        self.assertEqual(exc.exception.code,503)
+        exc.exception.close()
+        server.sender.ser=Mock()
+        server.navigator.receive(report(5000,phase=11,allowed=1))
+        with urlopen(req,timeout=2) as response:
+            self.assertTrue(json.load(response)['serial'])
+        self.assertEqual(server.sender.ser.write.call_args.args[0][5],ESTOP)
+        with urlopen(base+'/telemetry',timeout=2) as response:
+            self.assertFalse(json.load(response)['estop']['confirmed'])
+        server.navigator.receive("STOP ESTOP")
+        with urlopen(base+'/telemetry',timeout=2) as response:
+            self.assertTrue(json.load(response)['estop']['confirmed'])
+
     def test_mode_http(self):
         n=Navigator('observe',self.cal)
         server=MjpegStreamServer('127.0.0.1',0)

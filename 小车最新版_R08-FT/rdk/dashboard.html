@@ -11,6 +11,7 @@
 <div class="tabs"><button id="live" class="selected">实时</button><button id="history">行车回放</button></div>
 <div id="stopwatch" class="stopwatch" data-state="idle" aria-live="off"><span id="timerLabel">待发车</span><strong id="timerClock">00:00.00</strong></div>
 <button id="estop" type="button" class="estop" disabled>急停</button>
+<strong id="estopStatus" role="alert"></strong>
 <span class="push" id="rec"></span><span id="time" hidden></span>
 </div>
 <section id="modePanel">
@@ -22,6 +23,14 @@
 <span id="modeHint" role="status">读取车辆状态中</span>
 <small>观察模式只记录。视觉辅助模式可用相机判侧和地图回线。狂暴模式额外按四个标定点预选绕行方向，仍需超声复核。</small>
 </section>
+<section id="speedPanel" hidden>
+<details><summary>速度设置　<strong id="speedSummary"></strong></summary>
+<div id="speedChoices" class="tabs"></div>
+<p>各模式共用，数值为 PWM 占空比。进阶、冲刺待实测。开阔绕障时通过速度加 1 个百分点。狂暴首障通过和回线的基准值分别限于 27.5% 和 23.5%。</p>
+<div id="speedFields"></div>
+<div class="toolbar"><button id="speedSave" class="selected" disabled>保存并在待机时应用</button>
+<button id="speedUndo">撤销修改</button><span id="speedHint" role="status"></span></div>
+</details></section>
 <section id="playback" hidden>
 <div class="toolbar"><select id="runs" aria-label="选择趟次"></select><select id="events" aria-label="跳至事件"></select><button id="prev">上一帧</button><button id="play">播放</button><button id="next">下一帧</button>
 <label><input type="checkbox" checked id="marks">识别标注</label>

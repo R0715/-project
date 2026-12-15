@@ -71,7 +71,17 @@ typedef struct {
     bool blanked, gap, band, broad, correcting, turned, saw_gap, wide_shift;
 } RejoinCheck;
 
+/* Local gray acquisition only. No new UART mode or vision steering permission. */
 typedef struct {
+    uint32_t since_ms, last_black_ms, wide_ms;
+    uint16_t start_turn;
+    int8_t side;
+    bool active, wide;
+} RescueContact;
+
+typedef struct {
+    uint32_t speed_word;
+    RescueContact contact;
     /* One bounded pivot per continuous full-black contact in MAP rescue. */
     struct {
         bool enabled, advancing, active;
@@ -134,11 +144,17 @@ typedef struct {
     bool missing;
     bool left_line;
     bool has_follow_pose;
+    uint8_t preset_pin, route_pin;
+    int8_t last_side, edge_dir;
+    uint32_t handoff_ms, edge_ms;
+    int32_t handoff_left, handoff_right;
+    uint16_t edge_twice;
+    bool repeat_check, edge_tried;
     bool post_bypass;
     bool post_bypass_side_clear;
     bool extended_search, ordinary_search, realigning, left_origin;
     int8_t visual_bypass; /* Fresh CHECK or confirmation scan hint. Never triggers CHECK. */
-    bool visual_used;
+    bool visual_used, preset_confirmed, preset_used;
     uint16_t rescue_twice;
     int32_t rescue_left, rescue_right;
     uint8_t retries, attempts, failed_align;

@@ -1312,6 +1312,26 @@ static void test_approach_specular_clear_enters_scan_not_follow(void)
     assert(obstacle_avoidance_step(&a, 50u, 380, 120, &centered).action == AVOID_BRAKE);
     assert(a.phase == AVOID_CHECK);
 
+    /* 18:22:58: the echo disappears before CHECK. The same inputs
+     * without a confirmed preset must still reach the ordinary scan below. */
+    for (int8_t side = -1; side <= 1; side += 2) {
+        ObstacleAvoidance pin = a, blocked_lane = a, live = a;
+        pin.visual_bypass = blocked_lane.visual_bypass = live.visual_bypass = side;
+        pin.preset_confirmed = blocked_lane.preset_confirmed = true;
+        for (uint32_t t=90; t<=170; t+=40) {
+            scan(&pin,t,65535,65535,65535);
+            scan(&live,t,65535,65535,65535);
+            scan(&blocked_lane,t,side<0?249:65535,65535,side>0?249:65535);
+            (void)obstacle_avoidance_step(&pin,t,380,120,&centered);
+            (void)obstacle_avoidance_step(&live,t,380,120,&centered);
+            (void)obstacle_avoidance_step(&blocked_lane,t,380,120,&centered);
+            if (t < 170) assert(pin.phase==AVOID_CHECK);
+        }
+        assert(pin.phase==AVOID_TURN_OUT && pin.side==side && pin.preset_used);
+        assert(pin.entry_yaw_mm==260 && pin.pass_mm==290u);
+        assert(live.phase==AVOID_SCAN && !live.preset_used);
+        assert(blocked_lane.phase==AVOID_CHECK && !blocked_lane.preset_used);
+    }
     for (int i = 0; i < 6 && a.phase == AVOID_CHECK; ++i) {
         const uint32_t t = 100u + (uint32_t)i * 40u;
         scan(&a, t, 900u, 65535u, 900u);

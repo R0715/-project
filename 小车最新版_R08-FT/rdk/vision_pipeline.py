@@ -2,6 +2,7 @@
 """RDK X5 视觉辅助：320x240 高速处理 + 连通域丝带拼接 + 双侧独立白边校验 + 边缘霍夫起/终点横线检测。"""
 
 import argparse
+from pathlib import Path
 import math
 import os
 import time
@@ -704,7 +705,8 @@ def main() -> None:
     parser.add_argument('--archive',default='runs',help="自动按趟保存，none 关闭")
     parser.add_argument('--archive-mb',type=int,default=512)
     args = parser.parse_args()
-    nav = Navigator(args.mode,args.calibration,args.disable)
+    nav = Navigator(args.mode,args.calibration,args.disable,
+                    speed_path=None if args.video else Path(__file__).with_name('speed-profile.json'))
     if args.mode=='full' and not nav.geo.calibrated:
         parser.error('完整模式需要已在场地验证的标定文件，请先使用 observe 或 live')
     if args.video and args.serial.lower() not in ("", "none"):

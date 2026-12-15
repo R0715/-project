@@ -170,6 +170,8 @@ void Telemetry_ReportStatus(ControlStatus status)
         DebugUart_Write(channels);
         DebugUart_Write(" ST=");
         DebugUart_Write(lf_names[status.line_status]);
+        DebugUart_Write("\r\nSPEED1 ");
+        DebugUart_Number((int32_t)status.speed_word);
         DebugUart_Write("\r\n");
         break;
     }
@@ -337,6 +339,13 @@ void Telemetry_Update(uint32_t now, const ControlStatus *status)
             DebugUart_PutChar((status->black_mask & (1u << ch)) ? '1' : '0');
         DebugUart_Write("\r\n");
     }
+    static int8_t last_edge;
+    if (phase == AVOID_VERIFY && status->avoid->edge_dir && !last_edge) {
+        DebugUart_Write("EDGE_RETRY=");
+        DebugUart_Number(status->avoid->edge_dir);
+        DebugUart_Write("\r\n");
+    }
+    last_edge = phase == AVOID_VERIFY ? status->avoid->edge_dir : 0;
     if (phase != previous_phase && (phase == AVOID_CHECK || phase == AVOID_TURN_OUT)) {
         const ObstacleAvoidance *a = status->avoid;
         DebugUart_Write(phase == AVOID_CHECK ? "CHECK_RAW=" : "TURN_RAW=");
@@ -352,7 +361,11 @@ void Telemetry_Update(uint32_t now, const ControlStatus *status)
         if (phase == AVOID_TURN_OUT) {
             DebugUart_Write(" SD=");
             DebugUart_Number(a->side);
-            DebugUart_Write(a->visual_used ? (previous_phase == AVOID_SCAN ? " BY=RECHECK" : " BY=VISION") : previous_phase == AVOID_SCAN ? " BY=SCAN" : " BY=SONAR");
+            DebugUart_Write(a->preset_used ? " BY=PRESET" : a->visual_used ? (previous_phase == AVOID_SCAN ? " BY=RECHECK" : " BY=VISION") : previous_phase == AVOID_SCAN ? " BY=SCAN" : " BY=SONAR");
+            if (a->route_pin) {
+                DebugUart_Write(" PIN=");
+                DebugUart_Number(a->route_pin);
+            }
             if (previous_phase == AVOID_SCAN) {
                 DebugUart_Write(" LF/RF=");
                 DebugUart_Number(a->scan_left_front_mm);

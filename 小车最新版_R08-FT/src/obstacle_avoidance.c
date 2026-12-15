@@ -1,4 +1,5 @@
 #include "obstacle_avoidance.h"
+#include "speed_profile.h"
 
 #ifndef EARLY_PASS_LOCK
 #define EARLY_PASS_LOCK 1
@@ -62,7 +63,7 @@ enum {
     VERIFY_WIDE_WINDOW_MM = 24,
     VERIFY_WIDE_MAX_MS = 140, /* Maximum continuous 4-bit duration before rejecting as wide dark/calligraphy. */
     VERIFY_WIDE_MAX_MM = 18,
-    VERIFY_PWM = 220, /* Match ALIGN_ADVANCE_PWM so real mat rolling does not stall during 30 mm verify. */
+    VERIFY_PWM = 220, /* Match the stable alignment speed so real mat rolling does not stall during 30 mm verify. */
     VERIFY_DISTANCE_MM = 30,
     PASS_STRIPE_MM = 56, /* Early PASS can cross printed artwork before the track. */
     VERIFY_EXTRA_MM = 20,
@@ -84,14 +85,10 @@ enum {
     TURN_PWM = 255,
     PIVOT_MIN_PWM = 215,
     PIVOT_SLOW_ERR_MM = 38,
-    SHIFT_OUT_PWM = 260,
     DYNAMIC_PIVOT_PWM = 225,
     DYNAMIC_PIVOT_STEP_MM = 8,
-    DRIVE_PWM = 285,
-    OPEN_PASS_PWM = 295,
     OPEN_PASS_FRONT_MM = 400,
     OPEN_PASS_OUTER_MM = 350,
-    REJOIN_PWM = 255,
     CONTACT_PWM = 190,
     HEADING_PWM_LIMIT = 95,
     REJOIN_HEADING_PWM_LIMIT = 95,
@@ -142,7 +139,6 @@ enum {
     LATE_ALIGN_LIMIT_MM = ALIGN_ADVANCE_MM + 20,
     LATE_ALIGN_LIMIT_MS = 1500,
     ALIGN_LOST_AFTER_MM = 12,
-    ALIGN_ADVANCE_PWM = 220,
     ALIGN_TURN_PWM = 215,
     ALIGN_TRIM_PWM = 190,
     MAX_DARK_FLOOR_RETRIES = 2,
@@ -328,10 +324,18 @@ static AvoidanceCommand enter(ObstacleAvoidance *avoidance, AvoidancePhase phase
                               int32_t left_mm, int32_t right_mm)
 {
     if (phase == AVOID_CHECK) {
+        avoidance->route_pin = avoidance->preset_pin = 0;
+        const int64_t travel = ((int64_t)left_mm - avoidance->handoff_left) +
+                               ((int64_t)right_mm - avoidance->handoff_right);
+        avoidance->repeat_check = avoidance->last_side && now - avoidance->handoff_ms <= 1100u &&
+                                  travel >= 0 && travel <= 700;
         avoidance->visual_used = false;
+        avoidance->preset_confirmed = avoidance->preset_used = false;
         avoidance->visual_bypass = 0;
     }
     if (phase == AVOID_RESCUE) {
+        avoidance->edge_dir = 0;
+        avoidance->contact = (RescueContact){0};
         avoidance->cross.active = avoidance->cross.advancing = false;
         avoidance->cross.dark_samples = 0;
         avoidance->rescue_twice = avoidance->retries = 0;
@@ -469,6 +473,17 @@ static AvoidanceCommand enter_scan(ObstacleAvoidance *avoidance, uint32_t now,
     return enter(avoidance, AVOID_SCAN, now, left_mm, right_mm);
 }
 
+/* Index zero is ordinary sonar / live vision / legacy unnumbered PRESET.
+ * Retain the baseline for pins without evidence of a trajectory mismatch. */
+typedef struct { uint16_t pass_radius, rejoin_radius; int16_t pass_cap, rejoin_cap; } PinPath;
+static const PinPath paths[] = {
+    {ORBIT_RADIUS_MM, REJOIN_ARC_RADIUS_MM, 345, 295},
+    {250, 270, 275, 235}, /* Pin 1: gentler inward arc, slower crossing. */
+    {ORBIT_RADIUS_MM, REJOIN_ARC_RADIUS_MM, 345, 295},
+    {ORBIT_RADIUS_MM, REJOIN_ARC_RADIUS_MM, 345, 295},
+    {ORBIT_RADIUS_MM, REJOIN_ARC_RADIUS_MM, 345, 295}
+};
+
 static AvoidanceCommand enter_turn_out(ObstacleAvoidance *avoidance, int8_t side, uint16_t front_mm,
                                        uint32_t now, int32_t left_mm, int32_t right_mm)
 {
@@ -477,6 +492,9 @@ static AvoidanceCommand enter_turn_out(ObstacleAvoidance *avoidance, int8_t side
         recent_close_mm(&avoidance->ranges[inner_sensor], now),
         effective_range_mm(&avoidance->ranges[inner_sensor]));
     const uint16_t clamped_front = front_mm > 400u ? 400u : front_mm;
+    avoidance->route_pin = avoidance->preset_used ? avoidance->preset_pin : 0;
+    avoidance->edge_tried = false;
+    avoidance->edge_dir = avoidance->last_side = 0;
     avoidance->side = side;
     avoidance->rescue_exit = 0;
     avoidance->failed_align = 0;
@@ -591,6 +609,17 @@ static AvoidanceCommand check_obstacle(ObstacleAvoidance *avoidance, uint32_t no
     if (elapsed < SETTLE_MS || !sampled_after_brake(avoidance, now)) {
         return brake;
     }
+    /* Always brake immediately. Recheck a lone echo from the previous
+     * obstacle only while stationary. Never suppress a persistent return. */
+    if (avoidance->repeat_check) {
+        const unsigned old = avoidance->last_side > 0 ? PA6_SONAR_LEFT : PA6_SONAR_RIGHT;
+        const unsigned other = avoidance->last_side > 0 ? PA6_SONAR_RIGHT : PA6_SONAR_LEFT;
+        const AvoidanceRange *r = &avoidance->ranges[old];
+        if (effective_range_mm(&avoidance->ranges[PA6_SONAR_FRONT]) > FRONT_TRIGGER_MM &&
+            effective_range_mm(&avoidance->ranges[other]) >= FREE_SIDE_MM &&
+            effective_range_mm(r) > EMERGENCY_MM && effective_range_mm(r) <= SIDE_TRIGGER_MM &&
+            (elapsed < 240u || now - r->sample_ms >= elapsed - 180u)) return brake;
+    }
     const uint16_t recent_left = recent_close_mm(&avoidance->ranges[PA6_SONAR_LEFT], now);
     const uint16_t recent_front = recent_close_mm(&avoidance->ranges[PA6_SONAR_FRONT], now);
     const uint16_t recent_right = recent_close_mm(&avoidance->ranges[PA6_SONAR_RIGHT], now);
@@ -607,6 +636,20 @@ static AvoidanceCommand check_obstacle(ObstacleAvoidance *avoidance, uint32_t no
         if (is_approach_trigger(avoidance) && avoidance->approach_range_mm <= 320u) {
             const uint16_t left = effective_range_mm(&avoidance->ranges[PA6_SONAR_LEFT]);
             const uint16_t right = effective_range_mm(&avoidance->ranges[PA6_SONAR_RIGHT]);
+            /* A mapped obstacle can replace the sweep, never CHECK or clearance.
+             * Only a recent approach that would otherwise trigger a scan qualifies. */
+            if (avoidance->preset_confirmed && avoidance->visual_bypass &&
+                avoidance->approach_range_mm > 0u &&
+                now - avoidance->approach_ms < APPROACH_HOLD_MS) {
+                const unsigned outer = avoidance->visual_bypass < 0 ? PA6_SONAR_LEFT : PA6_SONAR_RIGHT;
+                const AvoidanceRange *lane = &avoidance->ranges[outer];
+                if (min_u16(effective_range_mm(lane), recent_near_mm(lane, now)) < FREE_SIDE_MM)
+                    return brake;
+                avoidance->entry_yaw_mm = (int64_t)left_mm - right_mm;
+                avoidance->preset_used = avoidance->visual_used = true;
+                return enter_turn_out(avoidance, avoidance->visual_bypass,
+                                      avoidance->approach_range_mm, now, left_mm, right_mm);
+            }
             return enter_scan(avoidance, now, left_mm, right_mm,
                               avoidance->approach_range_mm, left, right);
         }
@@ -634,6 +677,7 @@ static AvoidanceCommand check_obstacle(ObstacleAvoidance *avoidance, uint32_t no
         (front_now <= FRONT_TRIGGER_MM || effective_range_mm(&avoidance->ranges[PA6_SONAR_LEFT]) <= SIDE_TRIGGER_MM ||
          effective_range_mm(&avoidance->ranges[PA6_SONAR_RIGHT]) <= SIDE_TRIGGER_MM)) {
         if (!(avoidance->visual_bypass < 0 ? left_free : right_free)) return brake;
+        avoidance->preset_used = avoidance->preset_confirmed;
         avoidance->visual_used = true;
         return enter_turn_out(avoidance, avoidance->visual_bypass, front_now, now, left_mm, right_mm);
     }
@@ -793,7 +837,7 @@ static AvoidanceCommand resume_search(ObstacleAvoidance *a, uint32_t now)
 static AvoidanceCommand begin_verify(ObstacleAvoidance *a, const LineFollowResult *line,
                                      uint32_t now, int32_t left, int32_t right)
 {
-    if (a->phase != AVOID_ALIGN) remember_search(a);
+    if (a->phase != AVOID_ALIGN && a->phase != AVOID_VERIFY) remember_search(a);
     RejoinCheck *c = &a->check;
     c->correcting = c->turned = false;
     c->early = EARLY_PASS_LOCK && c->search == AVOID_PASS && a->left_line &&
@@ -816,6 +860,7 @@ static AvoidanceCommand begin_verify(ObstacleAvoidance *a, const LineFollowResul
 
 static AvoidanceCommand reject_verify(ObstacleAvoidance *a, uint32_t now, const char *reason)
 {
+    a->edge_dir = 0;
     a->check.verify_exit = reason;
     if (a->check.search == AVOID_RESCUE && a->retries < UINT8_MAX) ++a->retries;
     return resume_search(a, now);
@@ -880,6 +925,27 @@ static AvoidanceCommand verify_stripe(ObstacleAvoidance *a, const LineFollowResu
     update_dead_reckoning(a, step, (int64_t)left - right - a->entry_yaw_mm);
     a->orbit_arc_twice_mm += step;
     c->travel_twice = (uint16_t)(c->travel_twice + step);
+    if (a->edge_dir) {
+        /* Recenter once, with the original search deadline. The pivot and
+         * the preceding partial crossing earn no rolling verification credit. */
+        const unsigned lane = a->edge_dir < 0 ? PA6_SONAR_LEFT : PA6_SONAR_RIGHT;
+        a->edge_twice += step;
+        const float delta = line->error_mm - c->previous_mm;
+        if (now - a->edge_ms >= 150u || a->edge_twice > 60u || black_count > 3u ||
+            !black_count || line->status != LINE_FOLLOW_TRACKING ||
+            delta > VERIFY_JUMP_MM || delta < -VERIFY_JUMP_MM ||
+            a->edge_dir * line->error_mm < -18.f ||
+            effective_range_mm(&a->ranges[lane]) <= DRIVE_OUTER_CLEARANCE_MM)
+            return reject_verify(a, now, "EDGE");
+        if (centered_long_enough(a, line, now, true)) {
+            a->edge_dir = 0;
+            /* begin_verify must retain the original PASS/REJOIN snapshot. */
+            return begin_verify(a, line, now, left, right);
+        }
+        c->previous_mm = line->error_mm;
+        if (a->centered_frames || now - a->edge_ms < 25u) return brake;
+        return a->edge_dir < 0 ? drive(0, 170) : drive(170, 0);
+    }
     if (!line->black_mask) {
         if (c->correcting || c->wide_shift) return reject_verify(a, now, "LOST");
         c->saw_gap = true;
@@ -932,8 +998,24 @@ static AvoidanceCommand verify_stripe(ObstacleAvoidance *a, const LineFollowResu
     if (offset > 30.0f) {
         /* A lone extreme sensor needs a preceding hit at the same edge. */
         const bool from_edge = line->error_mm < 0 ? c->previous_mm <= -30.0f : c->previous_mm >= 30.0f;
-        if (!can_correct || (offset > 36.0f && !from_edge))
+        if (!can_correct || (offset > 36.0f && !from_edge)) {
+            const int8_t side = line->error_mm < 0 ? -1 : 1;
+            const unsigned lane = side < 0 ? PA6_SONAR_LEFT : PA6_SONAR_RIGHT;
+            if (!a->edge_tried && (c->search == AVOID_PASS || c->search == AVOID_REJOIN) &&
+                !c->saw_gap && !c->wide_shift && !c->correcting && a->left_line &&
+                c->travel_twice >= 2 * VERIFY_EDGE_MIN_MM && black_count <= 3u &&
+                side * c->previous_mm >= 18.f &&
+                effective_range_mm(&a->ranges[lane]) > DRIVE_OUTER_CLEARANCE_MM &&
+                effective_range_mm(&a->ranges[inner]) > DRIVE_OUTER_CLEARANCE_MM) {
+                a->edge_tried = true;
+                a->edge_dir = side;
+                a->edge_ms = now;
+                a->edge_twice = a->centered_frames = 0;
+                c->previous_mm = line->error_mm;
+                return brake;
+            }
             return reject_verify(a, now, "EDGE");
+        }
     }
     const int8_t dir = line->error_mm < 0 ? -1 : 1;
     const bool approaching_edge = can_correct && dir * c->previous_mm >= 18.0f;
@@ -989,6 +1071,10 @@ static AvoidanceCommand verify_stripe(ObstacleAvoidance *a, const LineFollowResu
             c->travel_twice >= 2u * required_mm) {
             c->verify_exit = "OK";
             (void)enter(a, AVOID_FOLLOW, now, left, right);
+            a->handoff_ms = now;
+            a->handoff_left = left;
+            a->handoff_right = right;
+            a->last_side = a->side;
             a->post_bypass = true;
             a->post_bypass_side_clear = false;
             return (AvoidanceCommand){ .action = AVOID_RESUME_TRACK };
@@ -1323,7 +1409,7 @@ static AvoidanceCommand align_on_line(ObstacleAvoidance *avoidance, const LineFo
             avoidance->centered_frames = 0u;
             return brake;
         }
-        return hold_heading(steep ? 155 : ALIGN_ADVANCE_PWM, avoidance->align_start_yaw_mm - measured_yaw, REJOIN_HEADING_PWM_LIMIT);
+        return hold_heading(steep ? 155 : speed_pwm(avoidance->speed_word, SPD_ALIGN), avoidance->align_start_yaw_mm - measured_yaw, REJOIN_HEADING_PWM_LIMIT);
     }
 
     if (centered_long_enough(avoidance, line, now,
@@ -1481,11 +1567,87 @@ bool rescue_permitted(const ObstacleAvoidance *a, int direction, bool pivot)
            (!direction || (direction > 0 ? r : l) >= 205);
 }
 
+/* Hold a confirmed edge across a short dropout or a transverse stripe.
+ * Only the existing centered dwell + rolling verify can return to FOLLOW. */
+static AvoidanceCommand rescue_contact(ObstacleAvoidance *a, const LineFollowResult *line,
+                                        uint32_t now, int32_t left, int32_t right)
+{
+    enum { CONTACT_MS=450, CONTACT_TURN_MM=100, WHITE_MS=90, WIDE_BRAKE_MS=25,
+           WIDE_MS=160, EDGE_PWM=170, ALIGN_PWM=150 };
+    RescueContact *c = &a->contact;
+    const unsigned count = count_black_channels(line->black_mask);
+    const AvoidanceCommand vision = { .action = AVOID_REQUEST_VISION };
+    const bool narrow = narrow_stripe(line);
+    if (a->check.blanked || !narrow) {
+        a->centered_frames = a->contact_frames = 0u;
+        if (count >= 7u || a->check.blanked) {
+            *c = (RescueContact){0};
+            return count >= 7u ? brake : vision;
+        }
+        if (!c->active) {
+            /* No recent edge: wait briefly for a narrow sample, never guess a side. */
+            if (!count) {
+                *c = (RescueContact){0};
+                return vision;
+            }
+            if (!c->wide) {
+                c->wide = true;
+                c->wide_ms = now;
+            }
+            return now - c->wide_ms < WIDE_BRAKE_MS ? brake : vision;
+        }
+        if (now - c->since_ms >= CONTACT_MS ||
+            a->rescue_turn - c->start_turn >= CONTACT_TURN_MM ||
+            (!count && now - c->last_black_ms >= WHITE_MS)) {
+            c->active = false;
+            c->wide = count != 0u;
+            c->wide_ms = now - WIDE_BRAKE_MS;
+            return vision;
+        }
+        if (count) {
+            c->last_black_ms = now;
+            if (!c->wide) {
+                c->wide = true;
+                c->wide_ms = now;
+            }
+            if (now - c->wide_ms < WIDE_BRAKE_MS) return brake;
+            if (now - c->wide_ms >= WIDE_MS) {
+                c->active = false;
+                return vision;
+            }
+        }
+        /* One wheel only. Never advance both wheels through a broad hit. */
+        if (!ranges_ready(a, now) || emergency_range(a)) return brake;
+        return c->side < 0 ? drive(0, ALIGN_PWM) : drive(ALIGN_PWM, 0);
+    }
+    const float change = line->error_mm - a->check.previous_mm;
+    if (centered_long_enough(a, line, now, true)) {
+        *c = (RescueContact){0};
+        return begin_verify(a, line, now, left, right);
+    }
+    a->check.previous_mm = line->error_mm;
+    if (a->centered_frames) {
+        *c = (RescueContact){0};
+        return brake;
+    }
+    if (!a->contact_frames || change < -VERIFY_JUMP_MM || change > VERIFY_JUMP_MM) {
+        a->contact_frames = 1u;
+        return brake;
+    }
+    const int8_t side = line->error_mm < 0.0f ? -1 : 1;
+    if (!c->active || c->side != side) {
+        *c = (RescueContact){ .active=true, .side=side, .since_ms=now, .start_turn=a->rescue_turn };
+    }
+    c->wide = false;
+    c->last_black_ms = now;
+    if (!ranges_ready(a, now) || emergency_range(a)) return brake;
+    return side < 0 ? drive(0, EDGE_PWM) : drive(EDGE_PWM, 0);
+}
+
 static AvoidanceCommand rescue_step(ObstacleAvoidance *a, const LineFollowResult *line,
                                     uint32_t now, int32_t left, int32_t right)
 {
-    /* Rescue phase lifts all non-motor restrictions (sonar, time, distance, turn,
-     * step, and wide-black stalls). Motor protection remains enforced in control.c. */
+    /* Gray acquisition has a separate short correction window below. */
     const bool verifying = a->phase == AVOID_VERIFY;
     const uint32_t elapsed = now - (verifying ? a->check.search_ms : a->phase_ms);
     const int64_t dl = (int64_t)left - a->rescue_left, dr = (int64_t)right - a->rescue_right;
@@ -1530,23 +1692,7 @@ static AvoidanceCommand rescue_step(ObstacleAvoidance *a, const LineFollowResult
 
     a->pose_left_mm = left;
     a->pose_right_mm = right;
-    if (a->check.blanked || !narrow_stripe(line)) {
-        a->centered_frames = a->contact_frames = 0u;
-        /* Never deadlock in brake on wide black, split mask, or blanked text:
-         * hand control straight to vision so it can drive/turn onto the stripe. */
-        return (AvoidanceCommand){ .action = AVOID_REQUEST_VISION };
-    }
-    /* First gray hit brakes immediately. Stable off-center hits steer by gray
-     * alone; a centered stripe must still pass the normal rolling check. */
-    const float change = line->error_mm - a->check.previous_mm;
-    if (centered_long_enough(a, line, now, true))
-        return begin_verify(a, line, now, left, right);
-    a->check.previous_mm = line->error_mm;
-    if (!a->contact_frames || change < -VERIFY_JUMP_MM || change > VERIFY_JUMP_MM) {
-        a->contact_frames = 1u;
-        return brake;
-    }
-    return a->centered_frames ? brake : edge_drive(line->error_mm);
+    return rescue_contact(a, line, now, left, right);
 }
 
 static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowResult *line,
@@ -1670,7 +1816,7 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
                 avoidance->target_yaw_scaled = (int64_t)avoidance->side * MAX_OUTWARD_YAW_MM * YAW_SCALE;
             }
         }
-        return hold_heading(SHIFT_OUT_PWM, avoidance->target_yaw_scaled / YAW_SCALE - measured_yaw, HEADING_PWM_LIMIT);
+        return hold_heading(speed_pwm(avoidance->speed_word, SPD_SHIFT), avoidance->target_yaw_scaled / YAW_SCALE - measured_yaw, HEADING_PWM_LIMIT);
     }
 
     if (phase == AVOID_PASS || phase == AVOID_REJOIN) {
@@ -1751,6 +1897,7 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
             }
         }
 
+        const PinPath *path = &paths[avoidance->route_pin <= 4 ? avoidance->route_pin : 0];
         /* Update continuous arc target heading based on front clearance, lateral progress, and inner sonar. */
         if (delta_twice > 0) {
             if (phase == AVOID_PASS) {
@@ -1766,13 +1913,13 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
                     if ((fwd_mm >= (int64_t)avoidance->pass_mm - 25 && lat_mm >= MIN_CLEAR_LATERAL_MM) ||
                         avoidance->orbit_arc_twice_mm >= 2 * PASS_INWARD_FALLBACK_ARC_MM) {
                         avoidance->target_yaw_scaled -=
-                            (int64_t)avoidance->side * delta_twice * 500 * WHEEL_TRACK_MM / ORBIT_RADIUS_MM;
+                            (int64_t)avoidance->side * delta_twice * 500 * WHEEL_TRACK_MM / path->pass_radius;
                     }
                 }
             } else {
                 if (inner_safe >= OBSTACLE_HUG_MIN_MM - 10) {
                     avoidance->target_yaw_scaled -=
-                        (int64_t)avoidance->side * delta_twice * 500 * WHEEL_TRACK_MM / REJOIN_ARC_RADIUS_MM;
+                        (int64_t)avoidance->side * delta_twice * 500 * WHEEL_TRACK_MM / path->rejoin_radius;
                 }
             }
 
@@ -1817,8 +1964,11 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
         if ((phase == AVOID_REJOIN || (EARLY_PASS_LOCK && phase == AVOID_PASS)) &&
             avoidance->contact_frames && narrow_stripe(line))
             return hold_heading(CONTACT_PWM, target_yaw_mm - measured_yaw, 30);
-        const int16_t pwm = avoidance->phase == AVOID_REJOIN ? REJOIN_PWM :
-                            (open_pass ? OPEN_PASS_PWM : DRIVE_PWM);
+        const bool returning = avoidance->phase == AVOID_REJOIN;
+        const int16_t cap = returning ? path->rejoin_cap : path->pass_cap;
+        const int16_t requested = returning ? speed_pwm(avoidance->speed_word, SPD_REJOIN) :
+            (int16_t)(speed_pwm(avoidance->speed_word, SPD_PASS) + (open_pass ? 10 : 0));
+        const int16_t pwm = requested < cap ? requested : cap;
         return hold_heading(pwm, target_yaw_mm - measured_yaw,
                             avoidance->phase == AVOID_REJOIN ? REJOIN_HEADING_PWM_LIMIT : HEADING_PWM_LIMIT);
     }
@@ -1827,7 +1977,7 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
 }
 
 /* Losing a front echo during a straight approach is reason to remeasure,
- * never enough to launch a detour without real returns in CHECK. */
+ * only a confirmed preset may substitute for the subsequent scan. */
 static bool approach_recheck(ObstacleAvoidance *a, uint32_t now, int32_t left, int32_t right)
 {
     const AvoidanceRange *front = &a->ranges[PA6_SONAR_FRONT];
@@ -1864,6 +2014,7 @@ AvoidanceCommand obstacle_avoidance_step(ObstacleAvoidance *avoidance, uint32_t 
     const uint32_t sample_gap = now - avoidance->last_step_ms;
     const bool repeat = avoidance->stepped && sample_gap == 0u;
     if (sample_gap > SAMPLE_GAP_MS) {
+        avoidance->contact = (RescueContact){0};
         avoidance->check.band = false;
         avoidance->white_frames = 0;
         avoidance->centered_frames = 0;

@@ -39,3 +39,14 @@ details{padding:14px 18px}summary{cursor:pointer}pre{background:#102f33;color:#c
 .estop:active:enabled{background:#861818}
 .estop.active{background:#861818;border-color:#5c1010}
 .estop:disabled{background:#e3d6d6;border-color:#d5c4c4;color:#8a7777;cursor:default}
+
+#speedPanel summary{font-weight:650}
+#speedSummary{font-weight:500;color:#15695e}
+#speedChoices{margin-top:14px;gap:6px}
+#speedFields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px 22px}
+#speedFields label{display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px;font-size:14px}
+#speedFields input{width:100%;margin:0;accent-color:#15695e;grid-column:1/-1}
+#speedFields output{font-weight:650;color:#15695e}
+#speedPanel .toolbar{margin-top:16px;padding:0}
+#speedSave:disabled{opacity:.5;cursor:not-allowed}
+#speedPanel .warn{color:#a43d21}

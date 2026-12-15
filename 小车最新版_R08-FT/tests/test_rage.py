@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'rdk'))
 from navigation import CHECK, FOLLOW, SCAN, TURN_OUT, RESCUE, LINE, Navigator, arrow, tangent
-from uart_proto import (ESTOP, MAP_DRIVE, MAP_TURN, OBS_LEFT, OBS_RIGHT, SIDE,
+from uart_proto import (ESTOP, MAP_DRIVE, MAP_TURN, OBS_LEFT, OBS_RIGHT, PRESET,
                         VisionUartSender, unpack_vision_frame)
 
 
@@ -48,7 +48,7 @@ class Rage(unittest.TestCase):
                         nav.on_report(sender, report(ms, CHECK))
                     cmd, seq = unpack_vision_frame(nav.last_tx[0])
                     self.assertEqual((cmd.source, cmd.obs_side, cmd.speed_hint, cmd.line_offset),
-                                     (SIDE, side, 0, 127))
+                                     (PRESET, side, 0, number))
                     self.assertEqual(seq, ms // 40 - 2)
                     state = json.loads(json.dumps(nav.snapshot(ms / 1000)))
                     self.assertEqual(state['rage_pins'][number - 1]['station'], station)
@@ -56,8 +56,8 @@ class Rage(unittest.TestCase):
                     self.assertFalse(state['obstacles'])  # no fabricated camera detections
 
     def test_echo_and_pose_guards(self):
-        for ranges in [(900, 65535, 900), (249, 180, 900), (0, 180, 900),
-                       (900, 180, 0), (900, 231, 161)]:
+        for ranges in [(249, 65535, 65535), (249, 180, 900), (0, 180, 900),
+                       (900, 180, 0)]:
             nav = approach()
             nav.receive(report(80, CHECK, ranges), .08)
             self.assertFalse(nav.command(.08).source, ranges)
@@ -81,8 +81,8 @@ class Rage(unittest.TestCase):
 
     def test_false_alarm_retry_departure_and_reset(self):
         nav = approach()
-        for ms, phase, expected in [(80, FOLLOW, 0), (120, CHECK, SIDE), (160, FOLLOW, 0),
-                                    (200, CHECK, SIDE), (240, TURN_OUT, 0), (280, FOLLOW, 0),
+        for ms, phase, expected in [(80, FOLLOW, 0), (120, CHECK, PRESET), (160, FOLLOW, 0),
+                                    (200, CHECK, PRESET), (240, TURN_OUT, 0), (280, FOLLOW, 0),
                                     (320, CHECK, 0), (360, SCAN, 0)]:
             nav.receive(report(ms, phase), ms / 1000)
             self.assertEqual(nav.command(ms / 1000).source, expected, ms)
@@ -91,12 +91,42 @@ class Rage(unittest.TestCase):
         nav.receive('WAIT ALL_BLACK G=00000000 ST=LOST')
         self.assertEqual((nav.mode, nav.rage_passed, nav.rage_pin), ('rage', 0, None))
 
-    def test_reliable_live_disagreement_wins(self):
+    def test_preset_overrides_live_side_only_in_rage(self):
         nav = approach()
         nav.receive(report(80, CHECK), .08)
         with patch.object(nav, '_local_side', return_value=OBS_LEFT):
+            self.assertEqual(nav.command(.08).obs_side, OBS_RIGHT)
+            self.assertEqual((nav.side_basis, nav.rage_pin), ('PRESET', 1))
+            nav.mode = 'live'
             self.assertEqual(nav.command(.08).obs_side, OBS_LEFT)
-        self.assertEqual((nav.side_basis, nav.rage_pin), ('LOCAL_LINE', None))
+
+    def test_third_pin_183536(self):
+        for left, front, x, y, angle, error in [(2165,2182,3393.2,847.1,131.4,28),
+                                                 (2121,2142,3384.8,857.,129.,29)]:
+            nav = approach(305)
+            nav.receive(report(80, CHECK, (left, front, 92)), .08)
+            nav.pose = np.array([x,y,np.deg2rad(angle)])
+            nav.error, nav.rage_passed = error, 2
+            cmd = nav.command(.08)
+            self.assertEqual((cmd.source,cmd.line_offset,cmd.obs_side),(PRESET,3,OBS_RIGHT))
+            nav.rage_passed = 1
+            self.assertIsNone(nav._preset_pin(.08))
+            nav.rage_passed, nav.error = 2, 58
+            self.assertIsNone(nav._preset_pin(.08))
+
+    def test_last_pin_182258_clear(self):
+        nav = approach(543)
+        nav.receive(report(80, CHECK, (65535,)*3), .08)
+        nav.pose = np.array([1647.5, 1063.4, np.deg2rad(-123.2)])
+        nav.error = 27
+        cmd = nav.command(.08)
+        self.assertEqual((cmd.source,cmd.obs_side,nav.rage_pin),(PRESET,OBS_RIGHT,4))
+        nav.nav = replace(nav.nav, phase=SCAN)
+        self.assertNotEqual(nav.command(.08).source,PRESET)
+        for j in (515,530):
+            nav = approach(j)
+            nav.receive(report(80, CHECK, (65535,)*3), .08)
+            self.assertNotEqual(nav.command(.08).source,PRESET)
 
     def test_isolation_rescue_and_estop(self):
         for mode in ('observe', 'live', 'full'):

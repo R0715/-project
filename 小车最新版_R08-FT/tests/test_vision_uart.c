@@ -125,6 +125,13 @@ int main(void)
     assert(snap.last_rx_ms == 500u);
     assert(VisionUart_IsFresh(&snap, 600u, VISION_UART_DEFAULT_TIMEOUT_MS));
 
+    /* Exact SPEED1 frame from the Python transmitter, including signed offset. */
+    const uint8_t profile[8] = {0xaa,0x55,0x1b,0x49,0xb4,0xf0,0xd4,0x1b^0x49^0xb4^0xf0^0xd4};
+    for (unsigned i=0;i<8;i++) push_byte(profile[i],610);
+    VisionUart_GetSnapshot(&snap);
+    assert(snap.rx_frames==3 && snap.latest.flags==VISION_SPEED && snap.latest.speed_hint==0x1b);
+    assert(snap.latest.obs_side==0x49 && (uint8_t)snap.latest.line_offset==0xb4 && snap.latest.seq==0xd4);
+
     /* 测试 USART2 非阻塞镜像发送 */
     assert(!VisionUart_TxBusy());
     fake_usart2.SR = 0u;

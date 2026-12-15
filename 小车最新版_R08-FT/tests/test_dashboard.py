@@ -64,6 +64,8 @@ int main(int argc, char **argv) {
             }
             if (b[8]==3) all_black_line();
             if (b[8]==4) set_gray(0xffff,CH4_B);
+            if (b[8]==5) set_gray(0,(1u<<10)|(1u<<11));
+            if (b[8]==6) set_gray(CH5_A|(1u<<5),(1u<<10)|(1u<<11)|(1u<<8)|CH4_B);
             if (b[8]==1) center_line();
             if (b[8]==2) set_gray(CH5_A,(1u<<10)|CH4_B);
             if (!b[8]) set_gray(0,0);
@@ -161,10 +163,11 @@ int main(int argc, char **argv) {
         self.assertEqual((v.hands,v.phase,nav.sign),(1,0,1),nav.block_reason)
 
     def test_cross_round_trip(self):
-        # Pose at the 125952 contact. Simulated wheel counts drive subsequent yaw.
+        # Use the existing simulated approach, then a left edge, 6-channel
+        # broad contact and a gap. STM32 must retain local control until verify.
         nav=Navigator('live')
         sender=VisionUartSender('none')
-        forward=turns=0
+        forward=local_turns=0
         stage=0
         with subprocess.Popen([str(self.trace),'loop'],stdin=subprocess.PIPE,stdout=subprocess.PIPE) as car:
             with patch('navigation.time.monotonic') as clock:
@@ -189,23 +192,21 @@ int main(int argc, char **argv) {
                     tx=nav.last_tx[0]
                     if v.active and v.pwm_l>0 and v.pwm_r>0:
                         forward+=1
-                    if v.recovery==4:
-                        self.assertNotEqual(tx[5],MAP_DRIVE)
-                        if v.active:
-                            turns+=1
-                            self.assertTrue(v.pwm_l>0>v.pwm_r)
-                            self.assertEqual(nav.snapshot(now)['actual'],'TURN_R')
+                    if 2 <= stage <= 6:
+                        self.assertFalse(v.allowed or v.active)
+                        self.assertNotIn(tx[5], (MAP_DRIVE, MAP_TURN))
+                        self.assertEqual(v.pwm_l, 0)
+                        if v.pwm_r > 0:
+                            local_turns += 1
                     if not stage and forward and nav.pose[1]>=885:
                         stage=1
-                        gray=4
-                    elif stage:
-                        gray=3 if turns<2 else 0 if turns<5 else 1
-                    else:
-                        gray=0
+                    gray = [0,5,6,6,6,0,1][min(stage,6)]
+                    if stage:
+                        stage += 1
                     car.stdin.write(tx+bytes([gray]))
                     car.stdin.flush()
             self.assertEqual(car.wait(timeout=3),0)
-        self.assertGreaterEqual(turns,5)
+        self.assertGreaterEqual(local_turns,4)
         self.assertEqual((v.phase,v.hands),(0,1))
 
     def test_map_round_trip(self):
@@ -360,6 +361,13 @@ int main(int argc, char **argv) {
         telemetry = json.loads(dash.get_telemetry_json())
         self.assertFalse(telemetry["estop"]["available"])
         self.assertTrue(telemetry["estop"]["active"])
+        self.assertFalse(telemetry["estop"]["confirmed"])
+        nav.receive("STOP ESTOP", 30.2)
+        self.assertTrue(json.loads(dash.get_telemetry_json())["estop"]["confirmed"])
+        nav.receive("WAIT ALL_BLACK G=00000000 ST=LOST", 32.0)
+        self.assertFalse(json.loads(dash.get_telemetry_json())["estop"]["confirmed"])
+        nav.receive("STOP LIFTED", 32.5)
+        self.assertFalse(json.loads(dash.get_telemetry_json())["estop"]["confirmed"])
 
 
 if __name__ == "__main__":

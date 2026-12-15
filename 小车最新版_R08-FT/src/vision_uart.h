@@ -25,7 +25,9 @@ enum {
     VISION_FLAG_SWEEP = 32, VISION_FLAG_SPIN = 64,
     VISION_SIDE = 0x80, VISION_MAP_DRIVE = 0x90, VISION_MAP_TURN = 0xA0, VISION_MAP_WAIT = 0xB0,
     VISION_REALIGN = 0xC0, /* non-moving request, never a motor command */
-    VISION_ESTOP = 0xD0    /* immediate remote emergency stop */
+    VISION_ESTOP = 0xD0,   /* immediate remote emergency stop */
+    VISION_SPEED = 0xF0,   /* WAIT only, packed SPEED1 data */
+    VISION_PRESET = 0xE0   /* surveyed obstacle side, CHECK only */
 };
 
 typedef struct {

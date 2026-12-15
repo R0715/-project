@@ -718,6 +718,40 @@ static void side_frame(uint8_t seq, uint8_t obstacle)
     advance(40);
 }
 
+static void test_preset_side(void)
+{
+    /* 18:22:58 CHECK: 283 mm approach, then L/F/R all CLEAR. */
+    for (int variant=0; variant<8; ++variant) {
+        start_tracking();
+        advance(200);
+        avoidance.phase = AVOID_CHECK;
+        avoidance.phase_ms = simulated_ms;
+        avoidance.check_trigger = "APPROACH";
+        avoidance.approach_range_mm = 283;
+        avoidance.approach_ms = simulated_ms - (variant==4 ? 1200u : 280u);
+        advance(10);
+        for (uint8_t seq=1; seq<=6 && avoidance.phase==AVOID_CHECK; ++seq) {
+            camera.has_received = true;
+            camera.last_rx_ms = simulated_ms;
+            camera.latest = (VisionDecision){
+                .obs_side=VISION_OBS_RIGHT,
+                .line_offset=(int8_t)(variant==5 ? 1 : variant==6 ? 2 :
+                                     variant==7 ? (seq%2 ? 1 : 3) : VISION_UART_OFFSET_INVALID),
+                .flags=(variant==1 || (variant==2 && seq%2))?VISION_SIDE:VISION_PRESET,
+                .seq=variant==3?1:seq
+            };
+            advance(40);
+        }
+        if (variant==0 || variant==5) {
+            assert(avoidance.phase==AVOID_TURN_OUT && avoidance.preset_used);
+            assert(avoidance.route_pin==(variant==5 ? 1 : 0));
+            assert(avoidance.side==-1 && avoidance.pass_mm==283);
+        } else {
+            assert(avoidance.phase==AVOID_SCAN && !avoidance.preset_used);
+        }
+    }
+}
+
 static void test_visual_side(void)
 {
     for (uint8_t side=1;side<=2;++side) {
@@ -837,16 +871,19 @@ static void realign_request(uint8_t seq)
 
 static void test_cross_contact(void)
 {
-    /* Wide-black / cross contact during rescue requests vision immediately without 80 ms brake or 16% clamp. */
+    /* No edge history: brake briefly on broad marks, hold on all-black. */
     start_bypass_rescue();
     set_gray(0xffff, CH4_B);
     suggest(102,VISION_MAP_TURN,30);
+    assert(!guide.allowed && !pwm_left && !pwm_right);
+    advance(30);
+    suggest(103,VISION_MAP_TURN,30);
     assert(guide.allowed && pwm_left==190 && pwm_right==-190);
     all_black_line();
     suggest(103,VISION_MAP_TURN,30);
-    assert(guide.allowed && pwm_left==190 && pwm_right==-190);
+    assert(!guide.allowed && !pwm_left && !pwm_right);
     suggest(104,VISION_MAP_DRIVE,0);
-    assert(guide.allowed && pwm_left==190 && pwm_right==190);
+    assert(!guide.allowed && !pwm_left && !pwm_right);
     set_gray(0,0);
     suggest(105,VISION_MAP_TURN,30);
     assert(pwm_left>0 && pwm_right<0);
@@ -1021,8 +1058,44 @@ static void test_estop_and_lift_stop(void)
     assert(run_state == LIFTED && !motor_armed && pwm_left == 0 && pwm_right == 0);
 }
 
+static void speed_frame(uint32_t word)
+{
+    camera.has_received = true;
+    camera.last_rx_ms = simulated_ms;
+    camera.latest = (VisionDecision){ .speed_hint=(uint8_t)(word>>24), .obs_side=(uint8_t)(word>>16),
+        .line_offset=(int8_t)(word>>8), .flags=VISION_SPEED, .seq=(uint8_t)word };
+    advance(SAMPLE_MS);
+}
+
+static void test_speed(void)
+{
+    const uint32_t fast = 457815252u;
+    assert(SPEED_STABLE == 457781394u && speed_valid(fast) && speed_valid(457849118u));
+    assert(speed_valid(1u<<30) && !speed_valid((1u<<30)+1u));
+    assert(!speed_valid(0) && !speed_valid(fast | (7u<<9)));
+    const int original[] = {280,200,280,340,250,310,260,285,255,220};
+    for (unsigned i=0;i<10;i++) assert(speed_pwm(SPEED_STABLE,i)==original[i]);
+    start_tracking();
+    speed_frame(fast); speed_frame(fast);
+    assert(speed_word == SPEED_STABLE);
+    stop(WAITING);
+    all_black_line();
+    speed_frame(fast); speed_frame(fast);
+    assert(speed_word == SPEED_STABLE);
+    center_line();
+    speed_frame(fast | (7u<<9)); speed_frame(fast | (7u<<9));
+    speed_frame(fast); advance(1500); speed_frame(fast);
+    advance(495);
+    assert(speed_word == SPEED_STABLE);
+    speed_frame(fast);
+    assert(Control_Status().speed_word == fast && config.base_percent==30 && config.max_percent==36);
+    speed_frame(SPEED_STABLE); speed_frame(SPEED_STABLE);
+    assert(speed_word==SPEED_STABLE && config.base_percent==28 && config.max_percent==34);
+}
+
 int main(void)
 {
+    test_speed();
     test_estop_and_lift_stop();
     test_cross_contact();
     test_rescue_motor_protection_intact();
@@ -1032,6 +1105,7 @@ int main(void)
     test_repeated_loss();
     test_check_cancel_preserves_nonzero_probe_pwm();
     test_finish_two_bypasses();
+    test_preset_side();
     test_visual_side();
     test_navigation_commands();
     test_camera_recovery();

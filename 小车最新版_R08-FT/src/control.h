@@ -24,6 +24,7 @@ typedef enum { RECOVERY_IDLE, RECOVERY_PROBE, RECOVERY_WAIT } RecoveryPhase;
 
 
 typedef struct {
+    uint32_t speed_word;
     RunState state;
     CornerDirection direction;
     RecoveryPhase recovery;

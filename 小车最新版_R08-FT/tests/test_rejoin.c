@@ -687,8 +687,103 @@ static void test_post_brake_wide_shift(void)
     assert(!strcmp(pass.a.check.verify_exit, "MASK"));
 }
 
+static void test_rescue_contact(void)
+{
+    /* CH1 is bit 0. Sample-and-hold the 25 Hz observations at 200 Hz. */
+    Run r = start(AVOID_RESCUE, 1);
+    r.a.rescue_left = r.left;
+    r.a.rescue_right = r.right;
+    const uint8_t edge[] = {64,224,96,64,0,192,192,192,192,64,64};
+    for (unsigned i=0; i<sizeof edge; ++i) {
+        for (int j=0; j<8; ++j) {
+            AvoidanceCommand cmd = tick(&r, edge[i], 0);
+            assert(cmd.action != AVOID_REQUEST_VISION && r.a.phase == AVOID_RESCUE);
+            if (!edge[i]) assert(cmd.left_pwm > 0 && !cmd.right_pwm);
+        }
+    }
+    for (int j=0; j<20; ++j) tick(&r,0,0);
+    assert(tick(&r,0,0).action == AVOID_REQUEST_VISION);
+
+    const uint8_t crossing[] = {1,7,15,63,124,224,192,0};
+    for (unsigned i=0; i<sizeof crossing; ++i) {
+        for (int j=0; j<8; ++j) {
+            AvoidanceCommand cmd = tick(&r, crossing[i], 0);
+            assert(cmd.action != AVOID_REQUEST_VISION && r.a.phase == AVOID_RESCUE);
+            if (i==2 && j<5) assert(cmd.action == AVOID_BRAKE);
+            if (i==3 || i==4) assert(!cmd.left_pwm && cmd.right_pwm > 0);
+            if (i==7) assert(cmd.left_pwm > 0 && !cmd.right_pwm);
+        }
+    }
+    Run split=r, wide=r, near=r, gap=r, turn=r;
+    assert(tick(&split,0x55,0).action == AVOID_REQUEST_VISION && !split.a.contact.active);
+    assert(tick(&wide,0xff,0).action == AVOID_BRAKE && !wide.a.contact.active);
+    assert(sample(&near,0,0,0,5,70).action == AVOID_BRAKE);
+    assert(sample(&gap,0,0,0,20,900).action == AVOID_REQUEST_VISION);
+    assert(sample(&turn,0,105,0,5,900).action == AVOID_REQUEST_VISION);
+    for(int j=0;j<5;j++) tick(&r,0x18,0);
+    assert(r.a.phase == AVOID_VERIFY);
+    for(int j=0;j<45 && r.a.phase==AVOID_VERIFY;j++) tick(&r,0x18,1);
+    assert(r.a.phase == AVOID_FOLLOW);
+}
+
+static void test_edge_retry(void)
+{
+    for (int variant=0;variant<4;variant++) {
+        Run r = verifying(AVOID_PASS,-1);
+        /* 18:36:20: central sensors -> 0x07 -> 0x03 at LR=8,13. */
+        sample(&r,0x0e,3,4,5,900);
+        sample(&r,0x07,3,5,5,900);
+        AvoidanceCommand cmd = sample(&r,0x03,2,4,5,900);
+        assert(r.a.edge_dir==-1 && cmd.action==AVOID_BRAKE);
+        for (int i=0;i<6;i++) cmd=tick(&r,3,0);
+        assert(cmd.left_pwm==0 && cmd.right_pwm==170);
+        if (variant==0) {
+            tick(&r,7,1);
+            tick(&r,14,1);
+            for (int i=0;i<6;i++) tick(&r,24,0);
+            assert(!r.a.edge_dir && r.a.phase==AVOID_VERIFY && !r.a.check.travel_twice);
+            assert(r.a.check.search==AVOID_PASS && r.a.edge_tried);
+        } else {
+            if (variant==1) tick(&r,0,0);
+            if (variant==2) tick(&r,0x81,0);
+            if (variant==3) for(int i=0;i<30 && r.a.edge_dir;i++) tick(&r,3,0);
+            assert(!r.a.edge_dir && r.a.phase!=AVOID_FOLLOW && r.a.phase!=AVOID_VERIFY);
+        }
+    }
+}
+
+static void test_pin_speed(void)
+{
+    for (uint8_t pin=0; pin<=4; ++pin) {
+        Run r = start(AVOID_REJOIN,-1);
+        r.a.route_pin=pin;
+        AvoidanceCommand cmd=tick(&r,0,1);
+        assert(cmd.action==AVOID_DRIVE);
+        assert(cmd.left_pwm+cmd.right_pwm==2*(pin==1 ? 235 : 255));
+        r.a.speed_word=1u<<30; /* A lower user setting wins over the pin cap. */
+        cmd=tick(&r,0,1);
+        assert(cmd.left_pwm+cmd.right_pwm==450);
+    }
+}
+
+static void test_repeat_check(void)
+{
+    Run r=start(AVOID_FOLLOW,-1);
+    r.a.last_side=-1;
+    r.a.handoff_ms=r.now-50;
+    approach_sample(&r,0,123);
+    assert(r.a.phase==AVOID_CHECK && r.a.repeat_check);
+    for(int i=0;i<40;i++) approach_sample(&r,0,123);
+    assert(r.a.phase==AVOID_CHECK);
+    for(int i=0;i<12 && r.a.phase==AVOID_CHECK;i++) approach_sample(&r,0,123);
+    assert(r.a.phase==AVOID_TURN_OUT && r.a.side==-1);
+}
+
 int main(void)
 {
+    test_edge_retry();
+    test_repeat_check();
+    test_pin_speed();
     test_early_pass();
     test_check_reason();
     test_split_and_jump();
@@ -698,6 +793,7 @@ int main(void)
     test_continuous_bend();
     test_contact_and_turn_confirmation();
     test_last_alignment();
+    test_rescue_contact();
     test_grace_and_rescue_bounds();
     test_late_stripe();
     test_steep_crossing();

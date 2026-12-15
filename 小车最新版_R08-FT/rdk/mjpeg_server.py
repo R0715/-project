@@ -9,10 +9,13 @@ from socketserver import ThreadingMixIn
 import threading
 import time
 from typing import Any, Deque, Dict, Optional
+from urllib.parse import parse_qs, urlsplit
 
 from pathlib import Path
 from run_archive import RUN
 from navigation import WEB_MODES
+from speed_profile import FIELDS, PRESETS
+import secrets
 import cv2
 import numpy as np
 
@@ -20,6 +23,7 @@ import numpy as np
 class _ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 32
 
 
 _DASHBOARD_HTML = Path(__file__).with_name("dashboard.html").read_text(encoding="utf-8")
@@ -142,7 +146,7 @@ class MjpegStreamServer:
             elif line.startswith("VIS="):
                 self._stm32["vis"] = line
 
-    def get_telemetry_json(self, seen=None) -> bytes:
+    def get_telemetry_json(self, seen=None, trail_from: Optional[int] = None) -> bytes:
         with self._telem_lock:
             payload = {
                 "vision": dict(self._vision, stale=time.monotonic() - self._last_image > 0.5),
@@ -152,19 +156,24 @@ class MjpegStreamServer:
             }
         if self.navigator:
             with self.navigator.lock:
-                payload["nav"] = self.navigator.snapshot(trace=True)
+                payload["nav"] = self.navigator.snapshot(trace=True, trail_from=trail_from)
                 payload["switch"] = self.navigator.switch_status(bool(self.archive and self.archive.active))
-                payload["estop"] = dict(available=bool(self.sender and self.sender.ser is not None), active=self.navigator.estop_active())
+                payload["speed"] = self.navigator.speed.status(self.navigator.nav is None)
+                payload["estop"] = dict(available=bool(self.sender and self.sender.ser is not None), active=self.navigator.estop_active(),
+                                        confirmed=self.navigator.finished and self.navigator.event == "STOP ESTOP")
         if self.archive:
             payload["record"] = dict(key=self.archive.active,error=self.archive.error,drops=self.archive.drops)
-        return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
     def start(self) -> None:
         parent = self
 
         class Handler(BaseHTTPRequestHandler):
-            def send_bytes(self, data, mime):
-                self.send_response(200)
+            protocol_version = "HTTP/1.1"
+            timeout = 10.0
+
+            def send_bytes(self, data, mime, status=200):
+                self.send_response(status)
                 self.send_header('Content-Type',mime)
                 self.send_header('Content-Length',str(len(data)))
                 self.send_header('Cache-Control','no-store')
@@ -172,7 +181,7 @@ class MjpegStreamServer:
                 self.wfile.write(data)
 
             def do_POST(self):
-                if self.path not in ('/mode', '/estop') or not parent.navigator:
+                if self.path not in ('/mode', '/estop', '/speed') or not parent.navigator:
                     return self.send_error(404)
                 ip,port = self.connection.getsockname()[:2]
                 host = f'{ip}:{port}'
@@ -180,7 +189,7 @@ class MjpegStreamServer:
                         or self.headers.get_content_type() != 'application/json'):
                     return self.send_error(403)
                 if self.path == '/estop':
-                    if not parent.sender:
+                    if not parent.sender or parent.sender.ser is None:
                         return self.send_error(503)
                     size = self.headers.get('Content-Length','0')
                     if re.fullmatch('[0-9]{1,3}', size) and 0 < int(size) <= 256:
@@ -189,7 +198,11 @@ class MjpegStreamServer:
                             self.rfile.read(int(size))
                         except OSError:
                             pass
-                    sent = parent.navigator.trigger_estop(parent.sender)
+                    try:
+                        sent = parent.navigator.trigger_estop(parent.sender)
+                    except OSError:
+                        print('[WEB] ESTOP serial write failed', flush=True)
+                        return self.send_error(503)
                     print('[WEB] ESTOP',flush=True)
                     return self.send_bytes(json.dumps(dict(ok=True,serial=sent)).encode(),'application/json')
                 size = self.headers.get('Content-Length','')
@@ -200,6 +213,25 @@ class MjpegStreamServer:
                     request = json.loads(self.rfile.read(int(size)))
                 except (ValueError, OSError):
                     return self.send_error(400)
+                if self.path == '/speed':
+                    if not isinstance(request,dict):
+                        return self.send_error(400)
+                    nav = parent.navigator
+                    with nav.lock:
+                        status = nav.switch_status(bool(parent.archive and parent.archive.active))
+                        if (not status['token'] or self.headers.get('X-Mode-Token') != status['token']
+                                or nav.estop_active() or not nav.speed.path):
+                            return self.send_error(409)
+                        try:
+                            nav.speed.save(request.get('values'))
+                        except ValueError as exc:
+                            return self.send_bytes(json.dumps({'error':str(exc)}).encode(),'application/json',400)
+                        except OSError:
+                            return self.send_error(503)
+                        nav.token = secrets.token_hex(16)
+                        response = nav.speed.status(nav.nav is None)
+                    print('[WEB] SPEED1 saved',response['word'],flush=True)
+                    return self.send_bytes(json.dumps(response).encode(),'application/json')
                 if not isinstance(request,dict) or request.get('mode') not in WEB_MODES:
                     return self.send_error(400)
                 mode = request['mode']
@@ -210,6 +242,12 @@ class MjpegStreamServer:
                 self.send_bytes(json.dumps(dict(mode=mode)).encode(),'application/json')
 
             def do_GET(self) -> None:
+                if self.path == '/speed' and parent.navigator:
+                    nav = parent.navigator
+                    with nav.lock:
+                        state = nav.speed.status(nav.nav is None)
+                    state.update(fields=FIELDS,presets=PRESETS)
+                    return self.send_bytes(json.dumps(state).encode(),'application/json')
                 if self.path in ('/course.json','/course.png','/map.js','/map.css'):
                     mime = {'.json':'application/json','.png':'image/png',
                             '.js':'application/javascript','.css':'text/css'}
@@ -247,27 +285,46 @@ class MjpegStreamServer:
                     if not ok:
                         return self.send_error(503)
                     return self.send_bytes(jpeg.tobytes(),'image/jpeg')
-                telemetry = re.fullmatch(r'/telemetry(?:\?seen=([0-9]{1,24}))?',self.path)
-                if telemetry:
-                    body = parent.get_telemetry_json(telemetry[1])
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json; charset=utf-8")
-                    self.send_header("Cache-Control", "no-cache")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
+                if self.path == "/telemetry" or self.path.startswith("/telemetry?"):
+                    parts = urlsplit(self.path)
+                    if parts.path == "/telemetry":
+                        qs = parse_qs(parts.query, keep_blank_values=True)
+                        if set(qs).issubset({"seen", "trail_from"}):
+                            seen_vals = qs.get("seen")
+                            trail_vals = qs.get("trail_from")
+                            seen_arg = seen_vals[0] if seen_vals and len(seen_vals) == 1 else None
+                            trail_raw = trail_vals[0] if trail_vals and len(trail_vals) == 1 else None
+                            seen_ok = seen_vals is None or (seen_arg is not None and bool(re.fullmatch(r"[0-9]{1,24}", seen_arg)))
+                            trail_ok = trail_vals is None or (trail_raw is not None and bool(re.fullmatch(r"[0-9]{1,12}", trail_raw)))
+                            if seen_ok and trail_ok:
+                                trail_from = int(trail_raw) if trail_raw is not None else None
+                                body = parent.get_telemetry_json(seen_arg, trail_from=trail_from)
+                                self.send_response(200)
+                                self.send_header("Content-Type", "application/json; charset=utf-8")
+                                self.send_header("Cache-Control", "no-cache")
+                                self.send_header("Content-Length", str(len(body)))
+                                self.end_headers()
+                                self.wfile.write(body)
+                                return
 
                 if self.path == "/stream.mjpg":
+                    self.close_connection = True
+                    self.connection.settimeout(3.0)
                     self.send_response(200)
+                    self.send_header("Connection", "close")
                     self.send_header("Age", "0")
                     self.send_header("Cache-Control", "no-cache, private")
                     self.send_header("Pragma", "no-cache")
                     self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=FRAME")
                     self.end_headers()
                     last_jpeg: Optional[bytes] = None
+                    last_sent = 0.0
+                    min_interval = 1.0 / 15.0
                     try:
                         while True:
+                            wait_more = min_interval - (time.monotonic() - last_sent)
+                            if wait_more > 0.002:
+                                time.sleep(wait_more)
                             with parent._lock:
                                 while parent._jpeg is None or parent._jpeg is last_jpeg:
                                     parent._lock.wait(timeout=1.0)
@@ -280,7 +337,9 @@ class MjpegStreamServer:
                             self.wfile.write(f"Content-Length: {len(data)}\r\n\r\n".encode("ascii"))
                             self.wfile.write(data)
                             self.wfile.write(b"\r\n")
-                    except (BrokenPipeError, ConnectionResetError):
+                            self.wfile.flush()
+                            last_sent = time.monotonic()
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
                         return
 
                 self.send_error(404)

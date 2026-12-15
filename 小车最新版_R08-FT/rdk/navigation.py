@@ -15,7 +15,8 @@ import time
 import cv2
 import numpy as np
 
-from uart_proto import (ESTOP, REALIGN, VisionDecision, SIDE, MAP_DRIVE, MAP_TURN,
+from speed_profile import SpeedProfile
+from uart_proto import (ESTOP, REALIGN, VisionDecision, SIDE, PRESET, MAP_DRIVE, MAP_TURN,
                         MAP_WAIT, OBS_LEFT, OBS_RIGHT)
 
 WEB_MODES = ('observe', 'live', 'rage')
@@ -207,7 +208,8 @@ FAULT_STOPS = {"STOP "+code for code in (
 
 
 class Navigator:
-    def __init__(self, mode='live', calibration=None, disable=()):
+    def __init__(self, mode='live', calibration=None, disable=(), speed_path=None):
+        self.speed = SpeedProfile(speed_path)
         self.lock = threading.RLock()
         self.geo = CameraGeometry(calibration)
         self.mode = mode
@@ -270,6 +272,7 @@ class Navigator:
             self.check_at = -100.
             self.check_progress = -100
             self.history = deque(maxlen=1600)
+            self.history_seq = 0
             self.gray = deque(maxlen=12)
             self.clear = deque(maxlen=75)
             self.window = None
@@ -412,7 +415,10 @@ class Navigator:
             n = self.nav
             in_rescue = bool(n and n.window and n.allowed and n.recovery != 3)
             fresh = n and 0 <= time.monotonic()-self.received <= (.35 if in_rescue else .15) and self.good_nav >= (1 if in_rescue else 2)
-            side = fresh and cmd.source == SIDE and n.phase in (CHECK,SCAN) and not n.recovery
+            side = fresh and not n.recovery and (
+                (cmd.source == SIDE and n.phase in (CHECK, SCAN)) or
+                (cmd.source == PRESET and self.mode == 'rage' and n.phase == CHECK
+                 and self.rage_pin is not None))
             guide = fresh and cmd.source in (MAP_DRIVE,MAP_TURN) and n.allowed and n.window
             if fresh and n.recovery==4 and cmd.source!=MAP_TURN:
                 guide=False
@@ -429,6 +435,12 @@ class Navigator:
         # Only the serial reader sends commands. Camera open/read latency cannot
         # starve the 25 Hz control loop. No serial traffic in observation mode.
         with self.lock:
+            if re.fullmatch(r'SPEED1 [0-9]{1,10}',line):
+                now = time.monotonic()
+                self.speed.report(int(line.split()[1]), sender,
+                    self.web_modes and self.nav is None and not self.finished and
+                    0 <= now-self.idle_at < .35 and not self.estop_active(now))
+                return
             n = self.receive(line)
             if n:
                 now = time.monotonic()
@@ -762,6 +774,7 @@ class Navigator:
                     self.hand_start = None
             if self.anchored and not self.gap:
                 self.history.append([n.ms,*xy(self.pose),*xy(self.raw),int(not self.fixed())])
+                self.history_seq += 1
             return n
 
     def fixed(self):
@@ -901,7 +914,9 @@ class Navigator:
             self.votes=max(-12,self.votes-1)
         else:
             self.votes=0
-        if (self.sign>0 and self.votes>=4) or (self.sign<0 and self.votes<=-5):
+        curve_rev=self.curve_sign==-1 and self.curve_votes>=2
+        allow_flip_rev=(self.votes>=6 and (curve_rev or (not self.geo.calibrated and not self.heading_conflict and not self.relock_pending and self.votes>=10)))
+        if (self.sign>0 and allow_flip_rev) or (self.sign<0 and self.votes<=-5):
             self.sign=-self.sign
             self.bends.clear()
             self.route_end=False
@@ -940,9 +955,12 @@ class Navigator:
         ix=np.linspace(0,len(z)-1,min(16,len(z))).astype(int)
         z=z[ix]
         steps=np.rint(arc[ix]/10).astype(int)
-        span=55 if self.relock_pending or self.error>155 else 27
+        recovering=bool(self.relock_pending or self.heading_conflict)
+        span=110 if recovering else 55 if self.error>155 else 27
         centers=np.arange(max(0,self.progress-span),min(len(LINE),self.progress+span+1))
         fits=[]
+        ang_w=18. if recovering else 31.
+        dist_w=.35 if recovering else .58
         for sign in (1,-1):
             js=centers[(centers+sign*steps[-1]>=0)&(centers+sign*steps[-1]<len(LINE))]
             if not len(js):
@@ -951,7 +969,7 @@ class Navigator:
             yaw=np.angle(shapes@z.conj())
             residual=np.mean(np.minimum(120,abs(shapes-np.exp(1j*yaw[:,None])*z)),axis=1)
             angle=abs(wrap(yaw-self.pose[2]))
-            score=residual+np.minimum(angle,2.)*31+abs(js-self.progress)*.58
+            score=residual+np.minimum(angle,2.)*ang_w+abs(js-self.progress)*dist_w
             k=int(score.argmin())
             j=int(js[k])
             center=MAP_Z[j]-np.exp(1j*yaw[k])*(self.geo.lead+1j*off)
@@ -966,8 +984,10 @@ class Navigator:
         sign,j=best['sign'],best['j']
         target=np.array(best['pose'][:2])
         diff=wrap(best['pose'][2]*pi/180-self.pose[2])
-        if (best['residual']>36 or abs(diff)>.95 or
-                len(fits)>1 and self.hypotheses[1]['score']-best['score']<18):
+        wide_ok=recovering and best['residual']<=24 and abs(diff)<=1.65
+        margin_req=22 if (wide_ok and abs(diff)>.95) else 18
+        if (best['residual']>36 or (abs(diff)>.95 and not wide_ok) or
+                len(fits)>1 and self.hypotheses[1]['score']-best['score']<margin_req):
             self.curve_votes=0
             return
         coherent=(self.fit_station is not None and self.curve_sign==sign and now-self.curve_at<.32 and
@@ -979,16 +999,19 @@ class Navigator:
             return
         shift=target-self.pose[:2]
         distance=float(np.linalg.norm(shift))
-        if distance>800:
+        if distance>(1200 if recovering else 800):
             return
-        correction=shift*min(1.,18/max(distance,1))
+        step_mm=48. if recovering else 18.
+        step_rad=.22 if recovering else .065
+        yaw_step=clip((.35 if recovering else .18)*diff,step_rad)
+        correction=shift*min(1.,step_mm/max(distance,1))
         self.pose[:2]+=correction
-        self.pose[2]=wrap(self.pose[2]+clip(.18*diff,.065))
-        self.station=max(0.,self.station+clip((j-self.progress)*2,12))
+        self.pose[2]=wrap(self.pose[2]+yaw_step)
+        self.station=max(0.,self.station+clip((j-self.progress)*(4 if recovering else 2),30 if recovering else 12))
         self.progress=min(len(LINE)-1,round(self.station/10))
         self.peak=max(self.peak,round(self.station))
         self.correction=dict(reason='CURVE',mm=round(float(np.linalg.norm(correction)),1),
-                             deg=round(degrees(clip(.18*diff,.065)),1),ms=n.ms)
+                             deg=round(degrees(yaw_step),1),ms=n.ms)
         self.observed+=1
         if self.curve_votes>=3 and distance<160 and abs(diff)<.52:
             self.heading_conflict=self.relock_pending=False
@@ -1231,27 +1254,38 @@ class Navigator:
         left = pin['side'] == 'L'
         near, free = (n.left, n.right) if left else (n.right, n.left)
         # Mirror the STM32 CHECK thresholds. Unknown is 0, clear is 65535.
-        if min(n.ranges) == 0 or free < 250 or (n.front > 230 and near > 160):
+        if min(n.ranges) == 0 or free < 250:
             return None
         right, ahead = relative(self.pose, np.array([pin['x'], pin['y']]))
         distance = hypot(right, ahead - self.geo.sonar)
-        # Allow for the base radius, photo estimate and localization error.
-        if ahead <= 0 or abs(distance - min(near, n.front)) > 125 + min(self.error, 155):
+        if ahead <= 0:
             return None
+        if n.front > 230 and near > 160:
+            # No current close return: require a nearby pin along both the route
+            # and the vehicle pose. STM32 independently checks APPROACH history.
+            if pin['station'] - self.progress > 32 or distance > 320:
+                return None
+        else:
+            tolerance = 125 + min(self.error, 155)
+            # Pin 3, 18:35:36: the right probe saw the near face at 92 mm
+            # while the mapped reference was 276-288 mm away.
+            if (pin['number'] == 3 and self.rage_passed == 2 and
+                    self.confidence == 'HIGH' and self.error <= 50 and
+                    pin['station'] - self.progress <= 40 and 0 < near <= 160 and
+                    n.front > 230 and near < distance <= 320):
+                tolerance += 50
+            if abs(distance - min(near, n.front)) > tolerance:
+                return None
         return pin
 
     def _side(self, now):
-        side = self._live_side(now)
-        if self.mode != 'rage':
-            return side
         self.rage_pin = None
+        if self.mode != 'rage':
+            return self._live_side(now)
         pin = self._preset_pin(now)
         if not pin:
-            return side
+            return self._live_side(now)
         preset = OBS_LEFT if pin['side'] == 'L' else OBS_RIGHT
-        # A reliable live reading takes precedence over the photographed layout.
-        if side and side != preset:
-            return side
         self.rage_pin = pin['number']
         self.side_basis = 'PRESET'
         return preset
@@ -1782,7 +1816,8 @@ class Navigator:
             cmd=VisionDecision(speed_hint=0,source=REALIGN)
         elif n.phase in (CHECK,SCAN) and self.side_hint:
             self.proposal='SIDE'
-            cmd = VisionDecision(speed_hint=0,source=SIDE,obs_side=self.side_hint)
+            cmd = VisionDecision(speed_hint=0, source=PRESET if self.rage_pin else SIDE,
+                                 line_offset=self.rage_pin or 127, obs_side=self.side_hint)
         elif n.window and n.allowed and n.recovery==4:
             self.proposal='HOLD'
             self.stage='CROSS_ALIGN'
@@ -1844,7 +1879,7 @@ class Navigator:
         self.strategy={'map':dict(state='ACTIVE' if self.proposal in ('MAP','MAP_TURN','REALIGN') else 'BLOCKED',reason=why)}
         return cmd
 
-    def snapshot(self, now=None, trace=False):
+    def snapshot(self, now=None, trace=False, trail_from=None):
         with self.lock:
             n = self.nav
             now = time.monotonic() if now is None else now
@@ -1902,6 +1937,18 @@ class Navigator:
                 used=n.used if n else 0,hands=n.hands if n else 0,stable=self.stable_hands,
                 enc=[n.l,n.r] if n else [], **self.detail)
             if trace:
-                data['trail'] = list(self.history)
+                data['trail_seq'] = self.history_seq
+                if trail_from is None:
+                    data['trail'] = list(self.history)
+                    data['trail_reset'] = True
+                else:
+                    oldest = self.history_seq - len(self.history)
+                    if trail_from < oldest or trail_from > self.history_seq:
+                        data['trail'] = list(self.history)
+                        data['trail_reset'] = True
+                    else:
+                        delta = self.history_seq - trail_from
+                        data['trail'] = list(self.history)[-delta:] if delta > 0 else []
+                        data['trail_reset'] = False
             return data
 
