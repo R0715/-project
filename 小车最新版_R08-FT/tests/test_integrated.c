@@ -130,7 +130,7 @@ static void advance(uint32_t duration_ms)
         const ControlStatus snap = Control_Status();
         assert(snap.pwm_left == pwm_left && snap.pwm_right == pwm_right);
         if (snap.guide_active) {
-            assert(snap.state == DRIVING && snap.guide_allowed && (!snap.black_mask || (avoidance.realigning && vision.pivot)));
+            assert(snap.state == DRIVING && snap.guide_allowed && (!snap.black_mask || ((avoidance.realigning || avoidance.cross.active) && vision.pivot)));
             assert(snap.guide_left * 10 == pwm_left && snap.guide_right * 10 == pwm_right);
             assert((pwm_left || pwm_right) && (snap.guide_sources & snap.guide_active) != 0u);
         }
@@ -849,6 +849,76 @@ static void realign_request(uint8_t seq)
     advance(40);
 }
 
+static void test_cross_contact(void)
+{
+    /* 125952: map driving, right five sensors, then all eight. */
+    start_bypass_rescue();
+    set_gray(0xffff, CH4_B);
+    advance(40);
+    assert(!guide.allowed && !pwm_left && !pwm_right);
+    all_black_line();
+    advance(80);
+    assert(!guide.allowed && !avoidance.cross.active);
+    advance(10);
+    assert(guide.allowed && avoidance.cross.active && !pwm_left && !pwm_right);
+    suggest(102,VISION_MAP_TURN,30);
+    assert(!pwm_left && !pwm_right);
+    suggest(103,VISION_MAP_TURN,30);
+    assert(pwm_left==160 && pwm_right==-160);
+    set_gray(0,0);
+    advance(40);
+    assert(avoidance.cross.active && pwm_left>0 && pwm_right<0);
+    center_line();
+    advance(5);
+    assert(!guide.allowed && !avoidance.cross.active && !pwm_left && !pwm_right);
+    advance(30);
+    assert(avoidance.phase==AVOID_VERIFY);
+    advance(500);
+    assert(avoidance.phase==AVOID_FOLLOW && guide.handoffs==1);
+
+    start_bypass_rescue();
+    all_black_line(); advance(100);
+    suggest(102,VISION_MAP_DRIVE,0); suggest(103,VISION_MAP_DRIVE,0);
+    assert(!pwm_left && !pwm_right);
+    advance(110);
+    suggest(104,VISION_MAP_TURN,-30); suggest(105,VISION_MAP_TURN,-30);
+    assert(pwm_left==-160 && pwm_right==160);
+    advance(150);
+    assert(!pwm_left && !pwm_right);
+    suggest(106,VISION_MAP_TURN,30); suggest(107,VISION_MAP_TURN,30);
+    assert(!pwm_left && !pwm_right);
+    advance(3300);
+    assert(!guide.allowed && !avoidance.cross.active && !pwm_left && !pwm_right);
+
+    start_bypass_rescue();
+    all_black_line(); advance(100);
+    suggest(102,VISION_MAP_TURN,30); suggest(103,VISION_MAP_TURN,30);
+    set_gray(0,0);
+    hold_frame(104); hold_frame(105);
+    assert(!avoidance.cross.active && !pwm_left && !pwm_right);
+    advance(120);
+    suggest(106,VISION_MAP_DRIVE,0); suggest(107,VISION_MAP_DRIVE,0);
+    assert(pwm_left>0 && pwm_right>0);
+
+    reach_rescue();
+    all_black_line(); advance(250);
+    assert(!avoidance.cross.active && !guide.allowed);
+    start_bypass_rescue();
+    completed_bypasses=COURSE_BYPASSES;
+    all_black_line(); advance(250);
+    assert(!avoidance.cross.active && !guide.allowed);
+    start_bypass_rescue();
+    long_approach=true;
+    all_black_line(); advance(250);
+    assert(!avoidance.cross.active && !guide.allowed);
+
+    final_approach();
+    all_black_line();
+    suggest(1,VISION_MAP_TURN,30); suggest(2,VISION_MAP_TURN,30);
+    advance(FINISH_CONFIRM_MS);
+    assert(run_state==FINISHED && !motor_armed && !guide.allowed);
+}
+
 static void test_realign(void)
 {
     start_tracking();
@@ -890,6 +960,7 @@ static void test_realign(void)
 
 int main(void)
 {
+    test_cross_contact();
     test_realign();
     test_map_wait_and_limits();
     test_stable_profile();

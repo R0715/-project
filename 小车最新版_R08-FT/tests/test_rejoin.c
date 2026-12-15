@@ -518,6 +518,30 @@ static void test_steep_crossing(void)
     assert(rescue_permitted(&r.a,1,true));
 }
 
+static void test_opposite_edge(void)
+{
+    for (int side=-1; side<=1; side+=2) {
+        Run r=start(AVOID_REJOIN,side);
+        const uint8_t edge=side>0?3:192;
+        tick(&r,side>0?1:128,1);
+        tick(&r,edge,1);
+        assert(r.a.phase==AVOID_ALIGN);
+        for(int i=0;i<10;i++) tick(&r,edge,5);
+        for(int i=0;i<8;i++) {
+            AvoidanceCommand cmd=tick(&r,side>0?2:64,5);
+            assert(cmd.left_pwm>0 && cmd.right_pwm>0 && r.a.align_stage==0);
+        }
+        Run lost=r, limit=r, across=r;
+        assert(tick(&lost,0,0).action==AVOID_BRAKE && lost.a.phase==AVOID_REJOIN);
+        assert(tick(&limit,edge,40).action==AVOID_BRAKE && limit.a.phase==AVOID_REJOIN);
+        tick(&across,side>0?192:3,0);
+        AvoidanceCommand cmd=tick(&across,side>0?192:3,0);
+        assert(cmd.left_pwm*side>0 && cmd.right_pwm*side<0);
+        for(int i=0;i<8;i++) assert(tick(&r,0x18,0).action==AVOID_BRAKE);
+        assert(r.a.phase==AVOID_VERIFY && r.a.side==side);
+    }
+}
+
 static void test_directional_alignment(void)
 {
     for (int side = -1; side <= 1; side += 2) {
@@ -617,6 +641,7 @@ int main(void)
     test_grace_and_rescue_bounds();
     test_late_stripe();
     test_steep_crossing();
+    test_opposite_edge();
     test_directional_alignment();
     test_transverse();
     return 0;

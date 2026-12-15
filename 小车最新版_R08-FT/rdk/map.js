@@ -126,11 +126,12 @@ const states={WAIT:'待发车',DRIVING:'行驶中',TRACK:'灰度循迹',PROBE:'�
 const phases={WAIT:'待发车',FOLLOW:'循迹',CHECK:'复核障碍',SCAN:'扫描障碍',TURN_OUT:'向外绕行',SHIFT_OUT:'向外移位',ALIGN:'对正黑线',PASS:'通过障碍',TURN_IN:'转回赛道',REJOIN:'搜索回线',STOPPED:'已停止',VERIFY:'回线验线',RESCUE:'丢线救援'}
 const reasons={WAIT:'制动复测',LEFT:'左侧净空不足',RIGHT:'右侧净空不足',FRONT:'前方净空不足',SETTLE:'分段刹停复测',IDLE:'空闲',STALE:'视觉帧过期',INVALID:'无有效引导',CONFIRM:'等待连续帧确认',DRIVING:'正在引导',GRAY:'灰度检出黑线',BLOCKED:'引导受阻',LOCKED:'已锁定'}
 Object.assign(codes,{
+  CROSS_ALIGN:'救援全黑 · 沿地图方向对正',CROSS_DONE:'转向完成，等待灰度接管',FINISH_GUARD:'终点区域禁止转向',
   REALIGN:'逆行纠向',REALIGN_LIMIT:'纠向超出预算',ALIGN_WAIT:'等待灰度验线',
   SWEEP_BLOCKED:'旋转范围有障碍',REAR:'近期车尾通路不足',BORDER:'接近场地边界',SCAN_CONFIRM:'本次扫描复核',
   HIGH:'高',MEDIUM:'中',LOW:'低',IDLE:'未求援',PREPARE:'只预规划，未授权',REPLAN:'重选目标',TURN:'定向转向',DRIVE:'差速前进',
   TURN_R:'原地右转',TURN_L:'原地左转',BRAKE:'制动',GRAY:'灰度接管',FRONT:'前方受阻，等候复测',RANGE_WAIT:'距离不足，制动复测',
-  SEARCH:'小角度恢复定位',PROBE_LIMIT:'试探额度已用完',ADJUST:'调整朝向后重算',CURRENT_PIN:'本次地图共识',LOCAL_LINE:'当前赛道线',
+  S_SEARCH:'地图辅助 S 形找线',SEARCH:'小角度恢复定位',PROBE_LIMIT:'试探额度已用完',ADJUST:'调整朝向后重算',CURRENT_PIN:'本次地图共识',LOCAL_LINE:'当前赛道线',
   ECHO_MISMATCH:'回波距离不符',VOTE_CONFLICT:'观测不足或冲突',
   '-':'无故障',SONAR:'超声异常',NO_SPACE:'绕行空间不足',MANEUVER_TIMEOUT:'绕行动作超时',LINE_TIMEOUT:'找线超时',
   APPROACH:'接近障碍',BLOCK_F:'前方受阻',BLOCK_L:'左侧受阻',BLOCK_R:'右侧受阻',NEAR_F:'前方过近',NEAR_L:'左侧过近',NEAR_R:'右侧过近',
@@ -204,7 +205,7 @@ function render(n,v={},s={},logs=[]){
     '左右轮 PWM 指令':n.ended||(!n.online&&s.stopped)?'已停车':n.online?n.pwm.map(a=>a/10+'%').join(' / '):s.fresh?s.pwm:'无新指令',
     '超声 L / F / R · mm':ranges||sonar,'授权 / 建议 / 实际控制':(n.allowed?'已授权':'未授权')+' · 建议 '+explain(n.proposal,control[n.proposal]?control:codes)+' · 实际 '+explain(owner,control),
     '救援阶段 / 定位可信度':explain(n.stage,{...codes,WAIT:'制动等待',VERIFY:'灰度验线'})+' · '+explain(n.confidence,{...codes,LOST:'失效'}),
-    '规划依据':n.recovery===3?'已授权纠向 · 仅旋转':n.proposal==='REALIGN'?'连续逆向匹配 · 等待核心板授权':n.target?'赛道目标点与超声净空':'—',
+    '规划依据':n.recovery===4?'全黑触线 · 赛道前进方向':n.recovery===3?'已授权纠向 · 仅旋转':n.proposal==='REALIGN'?'连续逆向匹配 · 等待核心板授权':n.target?'赛道目标点与超声净空':'—',
     '规划可行方向':Object.entries(n.permissions||{}).map(([k,v])=>({forward:'直行',left:'左弧',right:'右弧',turn_l:'左旋',turn_r:'右旋'})[k]+(v?' ✓':' ×')).join('  ')||'—',
     '目标 X / Y · mm':n.target?.join(' / ')||'—',
     '预计转角':n.plan_angle==null?'—':(n.plan_angle<0?'左 ':'右 ')+Math.abs(n.plan_angle)+'°',

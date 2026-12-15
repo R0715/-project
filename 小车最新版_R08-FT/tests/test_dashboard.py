@@ -62,6 +62,8 @@ int main(int argc, char **argv) {
                 advance(40);
                 continue;
             }
+            if (b[8]==3) all_black_line();
+            if (b[8]==4) set_gray(0xffff,CH4_B);
             if (b[8]==1) center_line();
             if (b[8]==2) set_gray(CH5_A,(1u<<10)|CH4_B);
             if (!b[8]) set_gray(0,0);
@@ -157,6 +159,54 @@ int main(int argc, char **argv) {
         self.assertIn(MAP_TURN,actions)
         self.assertNotIn(MAP_DRIVE,actions)
         self.assertEqual((v.hands,v.phase,nav.sign),(1,0,1),nav.block_reason)
+
+    def test_cross_round_trip(self):
+        # Pose at the 125952 contact. Simulated wheel counts drive subsequent yaw.
+        nav=Navigator('live')
+        sender=VisionUartSender('none')
+        forward=turns=0
+        stage=0
+        with subprocess.Popen([str(self.trace),'loop'],stdin=subprocess.PIPE,stdout=subprocess.PIPE) as car:
+            with patch('navigation.time.monotonic') as clock:
+                for data in car.stdout:
+                    line=data.decode().strip()
+                    v=Nav.parse(line)
+                    self.assertIsNotNone(v,line)
+                    now=v.ms/1000
+                    clock.return_value=now
+                    nav.on_report(sender,line)
+                    if not nav.anchored:
+                        nav.anchored=True
+                        nav.pose=np.array([3996.1,761.1,math.radians(105.8)])
+                        nav.goal=240  # recorded first target, frame 139
+                        nav.raw=nav.pose.copy()
+                        nav.seen,nav.progress,nav.station,nav.error=25,203,2030.,248.
+                        rear=nav.pose.copy()
+                        rear[:2]-=180*arrow(rear[2])
+                        nav.clear.append((now-.5,rear))
+                    if v.hands:
+                        break
+                    tx=nav.last_tx[0]
+                    if v.active and v.pwm_l>0 and v.pwm_r>0:
+                        forward+=1
+                    if v.recovery==4:
+                        self.assertNotEqual(tx[5],MAP_DRIVE)
+                        if v.active:
+                            turns+=1
+                            self.assertTrue(v.pwm_l>0>v.pwm_r)
+                            self.assertEqual(nav.snapshot(now)['actual'],'TURN_R')
+                    if not stage and forward and nav.pose[1]>=885:
+                        stage=1
+                        gray=4
+                    elif stage:
+                        gray=3 if turns<2 else 0 if turns<5 else 1
+                    else:
+                        gray=0
+                    car.stdin.write(tx+bytes([gray]))
+                    car.stdin.flush()
+            self.assertEqual(car.wait(timeout=3),0)
+        self.assertGreaterEqual(turns,5)
+        self.assertEqual((v.phase,v.hands),(0,1))
 
     def test_map_round_trip(self):
         # Replay a large heading error (233430) at the start of a simulated

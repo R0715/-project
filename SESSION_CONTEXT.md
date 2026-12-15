@@ -1,9 +1,103 @@
 # 会话上下文同步（SESSION_CONTEXT）
 
-- **最后更新时间**　2026-12-15 02:02（上海时间）
-- **当前执行 Agent**　Antigravity（已完成进阶版实跑 9 轮日志复盘、今天 3 轮源码改动按阶段拆分为 3 个独立提交 + 本上下文同步提交并准备推送 `origin/astra`）
+- **最后更新时间**　2026-12-15 13:28（上海时间）
+- **当前执行 Agent**　Codex（全黑对正双端上线及 131831 待办交接）
 
-> **当前阶段**　已拉取进阶版（`380` 上限、`f352287b...`）烧录后的 **9 轮实跑日志**（`010425`–`014708`）：`live` 模式下 **`3/3` 全数提速完赛**，其中 `014025` **`31.12 s`**、`014203` **`30.24 s`**、`014327` **`28.96 s`（首次跑进 29 秒内！）**，全程无供电掉电；其余 6 轮故障明确集中于 **`REJOIN (255)` 回线惯性过冲/触发 `VERIFY=MASK` 冲穿**（`010425`、`014431`、`014606`、`014708`）以及 `observe` 模式禁用视觉救援（`010425`、`010511`、`014708`）。按用户要求，今天全部 3 项代码改进已整理为独立提交（`23e405a`、`ee2b764`、`25deb2b`）并随本文档同步推送至远端 `astra` 分支；本地 `./小车最新版_R08-FT/build/` 严格保留未跟踪。
+### 最新进度
+- Git 按本地跟踪引用均无领先落后。小组仓库 feat/rdk-vision a7ecdf1 原有16项，视觉联调 feat/r08-ft-vision-uart d60f877 干净， 小组仓库_astra astra ee18411 有12修改（含前轮）及 build/、rdk/__pycache__/ 未跟踪。未提交推送。本轮未改源码。已按现场确认烧录并同步 172.20.10.2。57600 初始化失败、NACK，重新进下载模式后用联调/RDK烧录/isp.py 临时给两次 stm32flash 均增加 -b 19200，识别0x0410，cross-align HEX SHA256 bdfbf64858399c371c2408db916f29e3007dc04fc0cd56f199eb8bd45aa879f9，35760字节35页，回读至0x08008bb0 100% Done，0x08000000启动成功。
+- ~/vision_assist/backup-cross-131831/ 已备份，navigation.py 0472c3f6、map.js 07712690 两端SHA一致。vision-assist.service active，默认live未变，nav.calibrated=True。重启后看板收到 WAIT，采样时 fresh=False、VIS=TIMEOUT(rx=0,bad=0)，暂未验证双向通信。待断电恢复JP1与正常接线，架空复位确认新鲜遥测、视觉接收与待机，注意全黑5秒起跑。
+- astra 小车最新版_R08-FT 新增救援 CROSS_ALIGN，仅近期前进后全黑制动稳定80ms、非终点保护区、地图可信且旋转净空允许，双包确认按切线限幅对正，遇窄线制动验线。保留正常终点和同向回线。改 src/{obstacle_avoidance.c,h对应头文件,control.c,telemetry.c}、rdk/navigation.py、rdk/map.js、ATLAS.md、tests/{test_integrated.c,test_map4.py,test_dashboard.py}。
+- sh tests/run.sh --arm、python3 build_r08.py（build/cross-align）、node --check rdk/map.js、git diff --check、Python unittest 66项、历史回放14项通过，见联调/2026-12-15/全黑对正/。125952 模拟新授权建议向右，非实车验证。
+- 联调/2026-12-15/131831复盘/ 保存 JSONL、MJPG、tail.log、frames.jpg。11.317 VERIFY 后11.357 MASK退出，11.517救援后灰度一直白。21.479至29.283断续S_SEARCH 52帧含37 DRIVE。视觉匹配停在23，帧210进度123但位姿最近点255，距进度点1065mm，非实测误差。29.603误差估计301mm LOST，29.763 UNLOCALIZED，41.483 TIME。没有全黑，候选无法解决这趟。
+- 待讨论验线横移容错、进度与位姿一致性、边缘识别和S连续性，未针对131831改代码。已完成双端更新，待实测横压对正、正常终点停车，建议外拍同步核验漂移。
+
+### 下一位 Agent 实施清单（131831，以下均未实施）
+1. P0 src/obstacle_avoidance.c 验线。复现 11.317→11.357 的 00111000→00001111，制动后给连续横移短暂纠偏窗口，区分文字/瞬间触线，保留避障与回线同向，不用触线重置总预算。
+2. P0 rdk/navigation.py 核查 _advance_route、_grade、_s_bearing。联用轮距航向、位姿投影、进度和历史分支，多候选重定位。帧175/210/242进度点距离570/1065/1166mm，不能直接跳最近支路。用灰度探头落点预测过线，持续预测压线但全白时降低该假设权重，重新匹配。禁止根据失效坐标长距离运动。
+3. P1 MAP累计行驶仍无触线则保持有界左右扫线周期，避免每次新MAP打断。131831有52帧S含37帧DRIVE，需按实际轮速验证连续性。定位失效时只在最后可信位置附近有净空且边界可信时有限搜索。利用地垫边缘抑制向外动作，保留预算、通信、电机、碰撞及正常终点保护。
+4. 回放131831、125952，补分支跳变、全白反证、短暂图案、连续S、边缘、无相机和终点测试。记录预测与实际触线、候选切换和中断原因。跑ARM编译与双端测试。现场用外拍同步核验位置，旧录像不能证明绝对误差。新改固件另行确认烧录。
+
+### 历史记录
+> **最新说明** 125952 在5黑时已制动，非终点。git blame 核实 527359e 的 rescue_step 对非窄线且有黑直接制动并清计数，control.c 暂停视觉。REJOIN 有横穿判定，RESCUE 无持续宽黑解除路径。仅答疑，未改代码或板端。Git三树分支、HEAD、改动数复核未变。
+
+> **最新** 联调/2026-12-15/125952复盘/ 已保存 JSONL、MJPG、tail.log、frames.jpg。第二次回线失败，NAV2 16598已授权RESCUE，16678起实动MAP，17678五黑撤权制动，17718全黑，46558 TIME/LINE_TIMEOUT。录像139/143可见横线。疑横压赛道后宽黑制动无法解除，src/obstacle_avoidance.c rescue_step 1525，未进VERIFY，未触发S。下步评估救援宽线横穿和对正，区分地面/文字/终点。只读，双端版本和Git同下，未改代码、部署或烧录。
+
+### 本轮已完成工作与验证结果
+对照九页工程图册版第 2、5、6、7 页与 astra 当前 navigation.py、map.js、避障代码及联调记录，准备视觉判侧、地图融合定位、丢线救援、灰度验线和网页复盘的汇报文案。本轮仅更新根交接，未修改 PPT、源码或板端，未重新测试或烧录。
+
+### 代码与 Git 状态
+git status -sb 和 git log 核对。主库 feat/rdk-vision a7ecdf1 有 16 项本地变化（视觉、打印资料及原有文件），视觉联调 feat/r08-ft-vision-uart d60f877 干净，astra ee18411 修改导航、看板、避障及测试共 7 文件，另有 build 和缓存。三树均与本地 origin 跟踪引用齐平，未重新查询远端，未推送。RDK 与 STM32 上次同步见下。
+
+### 当前未解决的问题 / 阻塞点
+新版本完整救援回线尚待实跑验证。上次部署后的状态见下。
+
+### 下一步待办与物理核验项
+汇报优先改第 5 至 7 页，使用仓库照片先征得同意。实车按下方最新部署记录核验 JP1、测距和双向通信，复测左右绕障及灰度接管。
+
+> **最新部署** 用户已授权并重新进入下载模式。新地址 sunrise@10.133.36.170，看板端口8080。首握手未擦写，第二次 ISP 识别0x0410，写入 same-side 9a6f5442，35276字节35页，0x080089cc校验100%并启动。
+> RDK ~/same-side.v2OiNI/flash2.log，备份 backup/。navigation.py f137df2b、map.js adcff768 已同步。服务active enabled，默认live，标定有效，31.5fps。启动后WAIT ALL_BLACK，FAULT=- ENC=0,0 TX OFF，三路NO_ECHO。待断电恢复JP1、移除下载线，检查测距、双向通信及左右回线。三树状态同下，未提交推送。
+
+> **当前，取代下方反向旋转方案** 禁用旧候选 build/edge-align（文件仍在，不要烧）。使用 astra build/same-side/*.hex SHA256 9a6f54426517e105d6bf9145e95394251fab3a0b703a2c415176fd3017a4169a。084641录像及NAV2复核，左端接触未VERIFY，触线不等于完成回线。src/obstacle_avoidance.c/.h 去掉阶段3，保留原同侧旋转，持续反侧边缘窄线允许低速先前移到总130mm再评估。rdk/navigation.py/map.js 授权救援 S 等待200ms，去独立1200mm上限，可信LOW可14%试探，累计65mm，预测边界；保留近碰、通信、电机、预算、灰度交还。tests/test_rejoin.c、test_map4.py、replay_map4.py。sh tests/run.sh --arm、build_r08.py --toolchain CubeIDE工具目录 --output-dir build/same-side、node --check、Python unittest 63项、13趟离线通过，见联调/2026-12-15/同侧回线/。未烧录、部署、推送。RDK上次离线，默认live不改。待授权后更新两端，左右绕复测及场内边界核验，真实结果待测。astra ee18411 未提交7文件+原2目录，主库 feat/rdk-vision a7ecdf1 16条，视觉联调 feat/r08-ft-vision-uart d60f877干净，三树无本地跟踪差异。
+
+
+> **已废弃候选** astra ee18411 与 origin/astra 对齐，未提交7文件及原 build/__pycache__。主库 feat/rdk-vision a7ecdf1 16项，视觉联调 feat/r08-ft-vision-uart d60f877 干净。未推送、部署或烧录，RDK上次离线。src/obstacle_avoidance.c/.h 新增 ALIGN_STAGE=3，REJOIN 反侧窄线持续6帧且前移50mm、航向允许时向线侧限约40度低速纠偏，受净空约束，仍需验线。rdk/navigation.py、map.js 改 S_SEARCH 权限、运动相位和中文，禁掉头不变。tests/test_rejoin.c、test_map4.py、replay_map4.py 回归。sh tests/run.sh --arm、build_r08.py --toolchain CubeIDE工具目录 --output-dir build/edge-align、node --check rdk/map.js、Python unittest discover 62项、13趟回放通过。结果 联调/2026-12-15/触线修复，HEX SHA256 f4c934361755e2f1256413caf2137910537f1a0fa73bd3c7f018ee2064e23aa7。084641整趟重算#202位置偏约10cm主MAP有解，单测固定归档位姿可转S，211316有9条S建议，未验证实车。待单独授权烧录及停车更新RDK两文件，保留默认live，左右绕各复测看阶段3→VERIFY及S的实际PWM。
+
+> **最新** git ls-remote 已核实远端 astra 与本地均为 ee18411，已推送，无需补推。astra 仅 build/、rdk/__pycache__/ 未跟踪。主库 feat/rdk-vision a7ecdf1 16条，视觉联调 feat/r08-ft-vision-uart d60f877 干净，均与本地跟踪引用一致。本轮仅更新交接。RDK 172.20.10.2 SSH 超时、8080 不通，无法核实 S_SEARCH 部署；最后记录 08:28 STM32 已恢复 MAP4，标定暂停，08:44 RDK 已禁 REALIGN。待联网先比对 navigation.py SHA256 e0ccdfac4ec630801ae595d59b7dc0845571be7a129c90a1bb22db074efc8f7b，若不一致先检查差异，停车确认后再安排更新。保持默认 live。未部署、烧录或推送。
+
+> **历史（09:18，待推送状态已过时）**
+> - 已在 `小组仓库_astra`（`astra` 分支）显式提交 `小车最新版_R08-FT/rdk/navigation.py` 与 `小车最新版_R08-FT/tests/test_map4.py`（`+195/-3`，`git diff --cached --check` 通过），生成提交 **`ee184118b38e20a4e3de1740f709ad471779e26f`**（`astra: 救援失败增加结合全局定位的 S 形探路兜底（S_SEARCH）`）。
+> - 当前本地 `astra` 相对 `origin/astra` 处于 `ahead 2`（含前序 `36669c5` 禁用掉头申请与本次 `ee18411`），仅 `build/` 与 `rdk/__pycache__/` 未跟踪。因沙箱无法读取 macOS 钥匙串 GitHub HTTPS 凭据，`git push` 返回 `Device not configured`，待用户在本机终端执行 `git -C '.' push origin astra` 推送。`小组仓库` 与 `小组仓库_视觉联调` 未改动。
+> - **方案与验证摘要**（无需重烧 STM32，保持 `ALLOW_REALIGN = False`）：
+>   1. **结合全局定位的 S 形探路兜底（`S_SEARCH`）**：在 `rdk/navigation.py` 新增 `ALLOW_S_SEARCH = True`、`S_SEARCH_DELAY = 0.45` s、`S_SEARCH_MAX_MM = 1200.0` mm 与 `_s_bearing()` / `_s_search(now)`。在 STM32 授权救援窗口（`n.window and n.allowed`，`n.recovery != 3`）下，主 MAP 连续失败满 `0.45 s` 后自动接管，结合全局位姿朝赛道/场内偏置并叠加 360 mm 波长正弦 S 形扫线（`MAP_DRIVE speed=19` / 背向先 `MAP_TURN speed=18`），严格遵循三向超声净空与 STM32 灰度瞬时抢回。47/47 非端口单测通过；离线回放 `084641` `#195..#345` 卡死段于 `#202`（`ms=24535`）激活并连续输出 143 帧 S 形引导。待连 RDK 后热部署至 `~/vision_assist/navigation.py`。
+>   2. **`084641` 复盘（证据存 `联调/2026-12-15/084641复盘/`）**：第 1 障右绕（`SD=1`）回线至 `#086–#087` 时左端触线（`G=11000000`，`frame_088` 证实黑线在左侧），但 `ALIGN_STAGE=1`（`src/obstacle_avoidance.c:1315`）按 `SD=1` 无条件原地右转 ~74°（`-173.7° → -99.6°`）把车头拧离黑线，扫满后调用 `resume_search()` 退回 `REJOIN` 并在白区彻底丢线，进 `RESCUE` 后主 MAP 走偏 17 段并干等 17.8 s 至 `30000 ms` `RESCUE_EXIT=TIME`。
+
+> **前序（08:45 本地提交 `36669c5`，待本机终端推送）** 按用户要求在 `小组仓库_astra`（`astra` 分支）显式提交禁用逆行掉头申请的 3 个文件（`rdk/navigation.py`、`tests/test_map4.py`、`tests/test_dashboard.py`，`+27/-1`，`git diff --cached --check` 通过），生成提交 **`36669c5b5fefbbe3da2c668d5605770ef65832e9`**（`astra: 暂时禁用 RDK 逆行纠向掉头申请（ALLOW_REALIGN=False）`）。`git status -sb` 显示 `origin/astra` 已更新至前序提交 `d8487f7`，当前本地 `astra` 处于 `ahead 1`（仅 `build/` 与 `rdk/__pycache__/` 未跟踪）。因沙箱无法访问 macOS 钥匙串 GitHub HTTPS 凭据，待用户在 Mac 终端执行 `git -C '.' push origin astra` 完成推送。RDK 已运行该版本（`navigation.py` SHA-256 `6fd93459...`，`MainPID=32644`），STM32 运行 `map4-candidate`（`4ffde9c9...`）。`小组仓库` 与 `小组仓库_视觉联调` 未改动。
+
+> **前序（08:44 禁用逆行纠向 `REALIGN` 并部署至 RDK）** 在 `rdk/navigation.py` 新增 `ALLOW_REALIGN = False` 并在 `_request_ready()` 中直接返回 `False`（保留逆行检测用于定位/看板观测，无需重烧 STM32）。`test_map4.py` / `test_navigation.py` / `test_dashboard.py` 非端口用例 44/44 通过。已备份至 RDK `~/vision_assist/navigation.py.bak-before-disable-realign`，上传并核验两端 SHA-256 均为 `6fd934594f66ed66e8bfefe5cb3d8c6460088d2eaa4a1131ca7ba16b377ad188`、`IMPORT_OK ALLOW_REALIGN= False`，重启 `vision-assist.service` 后核实 `active/enabled`、`MainPID=32644`、`NRestarts=0`、`ExecStart --mode live` 未变，`live.log` 帧耗约 `26.2 ms`。
+
+> **前序（08:31 `astra` 本地提交 MAP4 `d8487f7`，待本机推送）** 按用户要求在 `小组仓库_astra`（`astra` 分支）显式暂存 20 个 MAP4 文件（17 个已跟踪修改 + 3 个新增文件 `rdk/calibrate_odometry.py`、`tests/replay_map4.py`、`tests/test_map4.py`，未纳入 `build/`、`rdk/__pycache__/` 及根交接文件），`git diff --cached --check` 通过，生成提交 **`d8487f7b1ae8c9908fc326cede89420375cb4936`**（`astra: 上车 MAP4 双端固件与里程标定工具（双向定位、逆行纠向与里程优化）`，`+962/-117`）。因沙箱无法读取本机钥匙串凭据，待用户在 Mac 终端执行 `git -C '.' push origin astra` 推送。`小组仓库` 与 `小组仓库_视觉联调` 未改动。
+
+> **前序（08:28 `map4-candidate` 烧录成功并核验启动）** 用户暂停转向标定并明确确认烧录 `小组仓库_astra/小车最新版_R08-FT/build/map4-candidate/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex`（`34784` 字节，`34` 页，SHA-256 `4ffde9c9e0ef87cfadec1c74d4e9323b0637de755eb7144c3d573ec7c5809875`）。重进下载模式后，经 RDK `/dev/ttyUSB0`（`~/stm32-isp/isp.py --receive` + `stm32flash 0.5`，`57600 8E1`）识别 `Device ID: 0x0410`（Bootloader `0x22`），擦除前 `34` 页（保留末尾 1 KiB 黑匣子页），逐页回读校验至 `0x080087e0 (100.00%) Done`，执行 `Starting execution at address 0x08000000... done`（退出码 `0`）。随后 RDK `~/vision_assist/live.log` 实测收到 `[STM32] SONAR AVOIDANCE | R08-FT | NAV2 | MAP4` 启动横幅、黑匣子回放完整保留，以及连续待机遥测 `WAIT ALL_BLACK G=00110010 ST=AMBIG`、`AVOID=FOLLOW FAULT=- L=NO_ECHO F=NO_ECHO R=NO_ECHO ENC=0,0`、`VIS=TIMEOUT(rx=0,bad=0)`（`tx=OFF`）。当前双端均已对齐 MAP4。未改 RDK 服务。
+
+> **前序（08:21 转向标定首趟 `PIVOT_L` 日志核验）** 读取 RDK `~/vision_assist/live.log` 确认用户首趟成功触发 `PIVOT_L`（左原地转）：`RUN` 中途 `ENC=-444,441`，行至 `ENC=-1709,1308` 时因两轮计数差 `401 > 350` 触发 `ASYMMETRY` 保护提前刹停，500 ms 稳定后锁定输出 `[STM32] CAL PIVOT_L ASYMMETRY LOCK=1 MASK=0 CLEAR=1 ENC=-1760,1324`（用户目测转了约 `180°`）。按已标定直线比例 `0.14068655 / 0.14206563 mm/count` 折算，左轮 `-247.61 mm`、右轮 `+188.09 mm`、轮差 `435.70 mm`；若实测为 `180°`，对应等效原地轮距约 `138.7 mm`（相对 `130 mm` 物理轮距偏大约 `6.7%`）。未改源码、RDK 服务或 Git 三树。
+
+> **前序（08:15 标定待机状态核验）** 读取 RDK `~/vision_assist/live.log` 末尾确认 STM32 已稳定输出 `[STM32] CAL NONE SELECT LOCK=0 MASK=0 CLEAR=1 ENC=0,0`（全白、三路超声净空 ≥350 mm、已通过 1.2 s 初始全白进入 `SELECT` 待选档）。已核对 `转向标定/src/app.c` 并向用户说明精确遮挡选档（`0x0f`/`0xf0`/`0x03`/`0xc0` 保持 2 s）→ 全黑确认（`255`）→ 撤卡全白 → 退开 5 s 倒计时发车的操作步骤。未改源码、RDK 服务或 Git 三树。
+
+> **前序（08:10 转向标定固件已烧录并启动）** 经用户确认并重新进入下载模式后，通过 RDK `/dev/ttyUSB0`（`~/stm32-isp/isp.py --receive` + `stm32flash 0.5`，`57600 8E1`）识别 `Device ID: 0x0410`（Bootloader `0x22`），擦除前 `6` 页（保留末尾 1 KiB 黑匣子），写入 `TURN_CAL_ONLY_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex`（`5520` 字节，SHA-256 `7c80439dab99562ec376a3b90a976babaa15ccee2cbf59a392dbbd1d2d89c1ef`），逐页回读校验至 `0x08001590 (100.00%) Done`，执行 `Starting execution at address 0x08000000... done`（退出码 `0`）。随后 RDK `~/vision_assist/live.log` 实测收到 `[STM32] CAL NONE WAIT LOCK=0 MASK=116 CLEAR=0 ENC=0,0`（`tx=OFF`，相机帧耗约 `27 ms`）。未改源码、RDK 服务或 Git 三树（主/astra/视觉分支 HEAD 及状态数不变，无提交推送）。
+
+> **当前** 联调/2026-12-15/转向标定/记录.md 为本轮编译测试、使用细节。075122正常终点776，无逆行误报。临时专用固件编译及9项模拟通过，未实车，未烧录，需确认。原speed-boost-candidate恢复文件哈希与00:56一致，恢复也需确认。RDK未改。Git主/astra/视觉分支HEAD未变，16/22/0条，无提交推送。
+
+> **转向标定** 已查部署副本和 calibrate_odometry.py，当前 track_mm=130，尚缺带载 pivot 和 arc 实测角度与轮计数。可先跑观察模式核验弯道，再分项标定，未改代码、服务或 Git。
+
+> **最新部署** 已在 STOP FINISH 时备份到 RDK ~/map4-update.9s3xXZ/backup/，更新 ~/vision_assist/ 的 navigation.py、uart_proto.py、dashboard.html、map.js、ground-arc2.json，五项哈希与本地一致。实测比例和130/70加载成功，vision-assist active/enabled，8080首页及遥测正常，约34.8 fps，当前 observe、tx=false、calibrated=true。曾临时改启动模式，用户要求默认不变，已恢复原 20-atlas.conf，cmp一致，daemon-reload 后 ExecStart --mode live 已核实，未二次重启。后续勿改默认启动模式。STM32 未烧录，旧固件未验证支持 MAP4 REALIGN，不应期待自动掉头纠向。下一步本次观察模式跑车对照地标。Git 三树状态沿用下文，本轮无源码修改或提交推送。
+
+> **当前进展** astra 的 小车最新版_R08-FT/rdk/navigation.py 显式 mm_per_count 时按轮均值累计循迹进度，近原地反转不计，逆向扣减，旧名义参数保留原算法。tests/test_map4.py、tests/replay_map4.py 补回归。/opt/miniconda3/bin/python3 -B -m unittest discover -s tests 56项通过（本地端口需沙箱外），replay_map4.replay 用14日复盘目录10趟及15日无障碍两趟共12趟断言通过。联调/2026-12-15/里程优化/ 含结果、三个文件及配套 ground-arc2.json，旧MAP4 zip未更新，需完整MAP4配套，不能直接覆盖旧板。074048/074210 进度618/656→776/776，峰值7778/7764mm，首次776距末有效采样120/0ms。与旧记录进度差中位数920/780→30/50mm，非真实误差。213554 32175/32215ms连续申请，213437拦截危险转向，仍未证明实际救回。下一步观察模式配实物地标验证中途精度，左右带载旋转另标。未部署、烧录、提交或推送，Git三树状态数量不变。
+
+> **最新** 两趟已取，无需重跑。联调/2026-12-15/无障碍标定/ 只读下载 RDK 074048、074210 JSONL，观察模式均 STOP FINISH。tests/replay_map4.py 采样离线对照见子目录，baseline 776/776，单换 mm_per_count 621/661，单换 track_mm 或 gray_mm 均776/776，全换 replay 618/656。优先核查 navigation.py 循迹进度轮差扣减与直线尺度耦合，终点截断不能验证中途精度。暂不部署，原地转另测。未改源码、烧录或更新 RDK。三树分支/HEAD 同下，按主/astra/视觉顺序工作区16/22/0条，跟踪分支无本地超前落后，未联网刷新 Git。
+
+> **最新车身标定**　用户确认 A/B/C/D=130/70/120/165 mm。联调/2026-12-15/车身标定/ground-arc2-geometry.json 保存四项和直线参数，导航实际读取 track_mm=130（行驶、原地共用暂估）和 gray_mm=70；rear_mm、width_mm 仅记录，保留旧旋转净空包络。tests/replay_map4.py 十趟见同目录 results.txt 和 replay/，4 趟断言失败：194605 误逆行且两条采样请求，195010/211141 进度637/691，213554 逆行帧280但无请求。213437 虽拦截转向却末进度仅2。禁止直接采用此候选。下一步先观察模式撤障两圈配俯拍，核对进度扣减和弯道航向，再另测带载原地等效轮距。未改代码、部署或烧录，三树分支、HEAD、状态数量与下文一致。
+
+> **最新** 用户确认三趟均 1000 mm，先前距离待确认项已解决。联调/2026-12-15/直线标定/ground-arc2-linear.json 独立副本，左右 mm/count 0.14068655、0.14206563，三趟回算 997.8、1008.1、999.2 mm。tests/replay_map4.py 逐趟结果见 results.txt 和 replay/，213554 仍能判逆向，3 趟对照断言失败（趟次、末进度、逆行帧、请求帧）[('195010', 661, 0, 0), ('194605', 671, 0, 0), ('211141', 706, 0, 0)]。不替换正式标定，待实测轮距、带载转向、无障碍圈核验进度模型。未改仓库和板端，Git 与部署状态见下。
+
+> **最新进展**　RDK vision-assist active，SSH 只读取回 07:11 live.log 末 1800 行到 联调/2026-12-15/直线标定/待机.log。三次待机 ENC 起止 2,37→7110,7045；7110,7038→14292,14118；14295,14119→21391,21158。按每次 1000 mm 用 calibrate_odometry.py 生成假设1000mm.json 对应的 候选.json，未写入实际配置。旧比例每趟约 1.23 m，先确认实测距离和轴心基准。无需重推。三树分支、HEAD、状态数量复核同下，未部署提交或烧录。
+
+> **当前状态**　已基于 c341596 完成双向定位、曲线匹配、救援与看板、历史回归。候选包 联调/2026-12-15/MAP4/MAP4-candidate.zip、轨迹对照.html、标定与验收.md、replay/ 及 video.txt。未部署、未烧录、未提交推送。未核实当前车载版本。上次 RDK 同步是方案 A，本轮没有传输文件；isp.py check 尝试 SSH 时沙箱禁止，改用其本地 image() 验证成功，无实车读写。**本轮之前的设计建议和烧录记录均为历史**。
+
+### 2026-12-15 06:56 代码、验证与下一步
+- 小组仓库 feat/rdk-vision a7ecdf1 保留 16 项，视觉联调 feat/r08-ft-vision-uart d60f877 干净，astra c341596 与本地 origin/astra 一致。astra 小车最新版_R08-FT 内 17 个 tracked 编辑，另 3 个新文件 rdk/calibrate_odometry.py、tests/replay_map4.py、tests/test_map4.py。build/、rdk/__pycache__/ 未跟踪不提交。三树无新推送。根交接文件不入库。
+- rdk/navigation.py、uart_proto.py、map.js、dashboard.html、ATLAS.md、README.md 和上述标定工具。多候选正反向、整段黑线、渐进修正、进度可退，定位冲突制动复测，限制失效时长距离运动，恢复净空与分级速度。保留无相机普通 MAP 和超声触发，局部双票在同深度、当前近距离前向回波一致时可跨停车判侧。src/control.c、obstacle_avoidance.c/.h、telemetry.c、vision_uart.h 添加非运动申请 0xC0、授权 RESCUE recovery=3、受限原地纠向与灰度验线。每趟最多一次，需标定相机和持续逆行证据。保留队友提速及方案 A 总预算。纠向旋转独立限 5 s、均程 325 mm、轮差 560 mm，轴心位移 ≤32 mm 原地转允许沿用已核验通路至多 4.5 s。无后测距，待核车体、净空和速度。
+- tests/test_dashboard.py、test_integrated.c、test_navigation.py、test_obstacle_avoidance.c、test_rejoin.c、replay_map31.py 及两份新测试。按已有 5/30 秒限额更新旧测试，链路中断后直线灰度不再自动解锁。sh tests/run.sh --arm、/opt/miniconda3/bin/python3 -B -m unittest discover -s tests -p 'test_*.py' 55 项含模拟双端纠向、node --check rdk/map.js 与 Node 模拟 DOM、build_r08.py --toolchain CubeIDE工具目录 --output-dir build/map4-candidate 通过。HEX 34784 字节 SHA256 4ffde9c9e0ef87cfadec1c74d4e9323b0637de755eb7144c3d573ec7c5809875。20 文件补丁 git apply --check -R 通过，ZIP 校验通过。
+- tests/replay_map4.py 配 MAP3.1/vision_assist/ground-arc2.json 重放 10 趟，213437 #165 HOLD，拒绝原 161°，仍无可靠新线，不能判救回。213554 #262→263 位移约24.5 mm/−5.9°，#266 REVERSE，32215/32255 ms 首对申请，211141、195010、194605 无逆行误报。部分时段仍方向未知。tests/replay_map31.py 1951复盘 标定文件 --map4 通过。旧无参数预期 195146 假设授权右转，当前重放改为等待冲突解除；194605 四帧右、195125 右转保留。无 12 月 15 日提速版实车日志，未证明定位绝对精度或救回率。
+- 优先用已有待机固件和 RDK 日志取三组 1000 mm 手推直线 ENC，主控编码器有电、电机动力断开、JP1 断开、灰度避开全黑、无需烧录。详见同目录标定与验收.md。原地转需日后受控带载程序与场地、左右各两次，不能手拧代替。无障碍圈及实际纠向待测。新烧录须单独确认。未动团队 SESSION_CONTEXT.md。
+
+> **历史阶段（06:24）**　git pull --ff-only origin astra 已从 03680bc 快进至 c341596，与 origin/astra 同步，仅 build/、rdk/__pycache__/ 未跟踪。队友新增 23e405a、ee2b764、25deb2b 调整循迹与避障速度；团队交接记录实跑，当前本机未连接设备，未核实板端最新版本。RDK 源码相对 c1e2df7 无差异，沿用方案 A 上次部署记录。小组仓库 feat/rdk-vision a7ecdf1 原 16 项、视觉联调 feat/r08-ft-vision-uart d60f877 干净，均与本地跟踪引用一致。本轮仅更新根交接文件，未改源码、部署、烧录、提交或推送。
+
+### 2026-12-15 06:24 定位复核（优先于旧结论）
+- Python 重算 联调/2026-12-14/213554复盘 两份 JSONL，核对 live_tail_6000.log NAV2。无配套视频。213437 #88→89 编码器 25.6 mm/+17.7°，融合位姿跳 256 mm/−54.7°。#165 t=14.797 s LOST/error=508（内部估计，非真值）仍建议 +161.2°，#166 实际 TURN_R；#177→211 轮均程约 958 mm，matches 一直 21，#211 首次制动为 11111110，随后全黑。无轨迹真值无法倒推应转方向。
+- 213554 #262→263 NAV2 31455→31535 ms 编码器 24.5 mm/−5.9°，融合跳 550.2 mm/−164.2°，relocks 4→5；#270 HIGH 而 matches 仍 84，#400 进度 776、HOLD UNLOCALIZED。灰度单向硬重锁、正向进度和视觉前向约束可吞掉现场掉头。全程绕障轮程不能直接作比例尺。
+- 待确认修改。基于 c341596 先离线双向候选、位姿连续性检查、有符号进度、独立证据恢复置信、救援候选一致性限步，保留网页轨迹。用两趟、完赛样本和提速场景回归。实车后续量直线及双向旋转、无障碍弯道；未申请烧录。
+
+> **历史阶段（12 月 14 日）**　STM32 已烧录 `planA-budget-unlock` 候选固件（`32976` 字节，`33` 页，回读 `100.00% Done` 并从 `0x08000000` 启动），RDK 已配套运行新版 `navigation.py`（`vision-assist.service` `active`，`MainPID=32092`）。代码提交 `c1e2df7` 已在 `origin/astra`，交接文档更新提交 `03680bc` 已在本地 `astra`（`ahead 1`，待推送）。
 
 > **本轮完成与待验**　git diff --binary 与交付包 astra-d9d3aea.patch 的 SHA256 一致，两份新增回放脚本经 cmp 一致，git diff --cached --check 通过。仅提交推送及更新交接，未重新编译、烧录或变更 RDK。待实车验证救援与循迹，先断电拔下载线、恢复 JP1，检查超声与起跑区域。
 
@@ -28,13 +122,13 @@
 
 - **2026-12-14 15:04 复核**　`git ls-remote --heads origin` 三分支均与对应本地 HEAD 相同，三工作树相对跟踪引用均为 `0/0`。主仓库 16 项本地状态，联调树干净，astra 有 5 个未暂存文件和 2 个未跟踪目录。提速源码仅在本地，单独检出 `d9d3aea` 无法还原本次烧录版本。
 
-- **项目根目录**：`<项目工作目录>`
+- **项目根目录**：`..`
 - **远程仓库**：`https://github.com/R0715/-project.git`
 
 ### 1. `astra` 工作树（`小组仓库_astra`）
-- **当前分支**　`astra` 已同步提交至 `25deb2b` 后加本上下文提交（基于远端 `03680bc`），按功能演进拆分为 `23e405a`（平滑循迹核心）、`ee2b764`（第 4 障后大左急弯分段提速与 `900 mm` 降速）、`25deb2b`（进阶版避障 380 上限等比提速）及本文档提交并推送 `origin/astra`；本地严格仅保留未跟踪目录 `./小车最新版_R08-FT/build/`。
+- **当前分支**　astra 971b8a6，已提交 MAP3.1 双端代码、文档和测试共 27 文件。仅 build/ 和 rdk/__pycache__/ 未跟踪。
 - **队友分支** `feature/r08-ft-avoidance-finish-v3` 保留在 `f372845`。用户明确不用这一版，未切换、未合并、未烧录。
-- **实车当前运行版本（已烧录，源码对应提交 `25deb2b`）**　`./小车最新版_R08-FT/build/avoid-boost-candidate/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex`（`34168` 字节 / `33.37 KB`、`34` 页 `[0x08000000, 0x08008578)`、SHA-256 `f352287b5828ee1f725c02165424dc4a7bd888b7e76207a55751d4f4ef05fb3c`，对应提交 `25deb2b`）；上一版备份 `./小车最新版_R08-FT/build/smooth-track-candidate/`（SHA-256 `55c7f7e4...`，对应提交 `ee2b764`）保留在本地未跟踪目录可随时回退。RDK 最近 9 轮录像中完赛 3 轮均为 `mode="live"`。
+- **实车版本**　STM32 已烧录 MAP3.1 并回读通过，RDK 已配套更新至 MAP3.1，辅助模式，待机。
 - **未追踪生成目录**：`小车最新版_R08-FT/build/`（含 `bend-diag-stages12/`、`atlas-candidate/`、`arc2-quiet/`、**`scan-retention-candidate/`**）、`小车最新版_R08-FT/rdk/__pycache__/`。
 - **标定副本同步**：`联调/2026-12-13/相机标定/ground-arc2.json` 已更新 `"verified_on_mat": true` 并附加 `verified_evidence`。
 
@@ -73,153 +167,11 @@
 
 ## 二、本轮已完成工作与验证结果
 
-### 2026-12-15 02:02 Antigravity · 复盘进阶版 9 轮实跑日志并将今日改动分 4 次提交推送 `origin/astra`
-1. **进阶版（`380` 上限、`f352287b...`）9 轮实跑日志复盘（RDK `010425`–`014708`）**：
-   - **3 轮成功完赛（均 `live`、`STOP FINISH`、全程无掉电）**：
-     - `014025`：**`31.12 s`**（`avoid=11.68 s`）
-     - `014203`：**`30.24 s`**（`avoid=11.36 s`）
-     - `014327`：**`28.96 s`**（**刷新最好成绩，首次进 29 秒**，`avoid=9.52 s`、零 `SCAN`）
-   - **6 轮失败复盘**：
-     - 前两次（`010425`、`010511`，均 `observe`）：`010425` 第 1 障近距触发后走 `REJOIN (255/350, ~500 mm/s)` 连跑 `753 mm` 全白飞线，且 `observe` 屏蔽视觉致 `RESCUE` 超时停机（`10.00 s`）；`010511` 过完第 1 障在连续 S 弯外甩甩线，盲探未找回后 `observe` 锁死救援超时 `LINE_LOST`（`11.96 s`）。
-     - 其余失败（`011153`、`014431`、`014606`、`014708`）：`011153`（`live`、`16.84 s`）第 1 障刚回线又贴前障 `POST_F`，二次 `REJOIN` 左侧贴至 `43→34 mm` 触发 `< 50 mm` 急刹死锁；`014431`（`live`、`25.92 s`）第 2 障高速回线冲过头后 `ALIGN` 空转 + `RESCUE` 漂移；`014606`（`live`、`28.36 s`）第 3 障 `[380, 200]` 急弯末梢擦边 `00000100` 过早 `VERIFY=OK` 立刻甩白进 `RESCUE`；`014708`（`observe`、`11.92 s`）第 1 障 `REJOIN (255)` 斜切压出 4 路宽黑 `00001111` 被 `VERIFY=MASK` 拒收后冲飞黑线，又因 `observe` 禁救援超时。
-   - **结论**：`SHIFT_OUT (260)` 与 `PASS (285/295)` 提速收益已由 `28.96 s` 验证且电驱稳定；失稳集中在 `REJOIN=255` / `REJOIN_HEADING_PWM_LIMIT=95` 回线过快及 `observe` 模式。暂未改代码，待后续确认是否单把 `REJOIN` 调回 `225–230 / 80–85`。
-2. **今日源码改动按演进拆分为独立验证提交（同步推至 `origin/astra`，`./小车最新版_R08-FT/build/` 不入库）**：
-   - `23e405a`：`astra: 优化退出避障后的平滑循迹控制（直行死区、微分滤波限幅与回线 1s 稳线）`（`src/control.c`、`tests/test_auto.c`，提交前经 `340` 上限 `test_auto` 与 `-Wconversion` 验证通过）；
-   - `ee2b764`：`astra: 新增第 4 障后大左急弯分段提速、900 mm 终点前降速与外路急弯限步`（`src/control.c`、`tests/test_auto.c`，提交前经 `340` 上限 `test_auto` 与 `-Wconversion` 验证通过）；
-   - `25deb2b`：`astra: 实现进阶版避障等比提速（避障 380 上限、循迹仍锁 340）`（`src/control.c`、`src/obstacle_avoidance.c`、`src/motor_stm32.h`、`build.py`、`tests/run.sh`，核对 SHA-256 与工作区字节完全一致，通过 `380` 上限 6 套主机单测与 ARM `-Wconversion` 检查）；
-   - 随后单独提交本 `./SESSION_CONTEXT.md` 并执行 `git push origin astra`。
+### 2026-12-14 22:07 Gemini · 补交仓库内交接文档 `SESSION_CONTEXT.md`（`03680bc`，待推送）
 
-### 2026-12-15 00:56 Antigravity · 通过 `COM7` 烧录进阶版避障提速固件并验证上电与黑匣子保留
-1. **串口识别与候选固件核验**：
-   - `STM32_Programmer_CLI.exe -l` 识别到 `COM7`（`USB-SERIAL CH340K`，`wch.cn`）。
-   - 烧录前核对目标固件 `./小车最新版_R08-FT/build/avoid-boost-candidate/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex` SHA-256 为 `f352287b5828ee1f725c02165424dc4a7bd888b7e76207a55751d4f4ef05fb3c`（`33.37 KB`，起始地址 `0x08000000`）。
-2. **保留黑匣子页串口烧录与回读校验（均以实测退出码 0 验收）**：
-   - 使用临时纯 ASCII 路径副本在 `COM7`（`57600 8E1`）连接 STM32 BootLoader（`Chip ID: 0x410`、`BootLoader protocol version: 2.2`）。
-   - 仅擦除扇区 `[0 33]`（保留 `0x0800FC00` 黑匣子扇区），写入耗时 `9.095 s`、全量回读校验耗时 `7.933 s`，输出 `Download verified successfully` 与 `Start operation achieved successfully`（退出码 `0`），临时副本已自动删除。
-3. **只读启动日志、黑匣子保留与 RDK 遥测复核**：
-   - `COM7`（`115200 8N1`）只读捕获 `5033` 字节（`54` 行），确认启动横幅：`SONAR AVOIDANCE | R08-FT | NAV2 | MAP3.1` 与 `R08-FT CORNER LINE | CH1 LEFT | 200 Hz | LOSS CONFIRM 40 ms | PROBE 3 s | WAIT 3 s`，且 `=== LAST RUN BLACKBOX ===` 完整保留（含最新一次路跑起笔 `t=5400`、`t=7220 P=CHK CHECK_WHY=NEAR_F`、`t=7340 P=SCN`、`t=9100 P=T_OUT`、`t=9320 P=SHFT`），尾部稳定输出待命帧 `WAIT ALL_BLACK G=00101110 ST=AMBIG`、`AVOID=FOLLOW FAULT=- L=133 F=170 R=371 ENC=0,0`。
-   - RDK `http://10.133.36.170:8080/telemetry` 返回 `HTTP 200`：视觉 `camera=true`、`healthy=true`（`fps=22.9`）、`nav.mode="observe"`、`calibrated=true`、`state="WAIT"`（下载接线期间 `VIS=TIMEOUT(rx=0,bad=0)`，待恢复 `JP1` 与切换 `live`）。
-
-### 2026-12-15 00:54 Antigravity · 复盘新版实跑 8 轮日志并实现进阶版避障提速（380 上限）
-1. **实跑 8 轮日志复盘（RDK `http://10.133.36.170:8080/runs`，`001433`–`002701`）**：
-   - **完赛圈（3 轮均 `observe`，`3/3 STOP FINISH` 稳停）**：
-     - `001926`：总耗时 **`32.05 s`**（刷新最好成绩，4 障无 `SCAN`，避障合计 `10.64 s`，非避障 `21.41 s`），第 4 障后 `4.12 s / 1408 mm`（`250..900 mm` `427 mm/s`、`900+` `276 mm/s`，终点 `11111000`）；
-     - `002507`：总耗时 `36.28 s`（`avoid=14.76 s` 含第 4 障 `1.88 s SCAN`，非避障 `21.52 s`），第 4 障后 `4.84 s / 1536 mm`（`250..900` `470 mm/s`、`900+` `224 mm/s`，终点 `11111000`）；
-     - `002701`：总耗时 `36.04 s`（`avoid=14.96 s` 含 2 次 `1.92 s SCAN`，非避障 `21.08 s`），第 4 障后 `4.04 s / 1568 mm`（`250..900` `498 mm/s`、`900+` `322 mm/s`，斜扫 `01100000` 由 `90 ms` 斜扫兜底稳停）。
-     - **对照基线**：上一版 `232610`/`232923`/`233136` 的非避障耗时为 `22.68–23.72 s`、第 4 障后 `250..900 mm` 为 `344–348 mm/s`；实测第 4 障后弯道提速与外路限步稳定生效且未引入终点冲线失误。
-   - **中断/异常轮**：`001433`（`live`、`1.92 s`、`AVOIDANCE_STALL` 起步左侧卡死）、`002309`（`observe`、`1.20 s` 起跑线超时 `LINE_AMBIGUOUS`）、`001600`（`live`、`10.85 s` 第 1 障进 `RESCUE` 后 `LINE_TIMEOUT`）、`001808`（`live`、`21.05 s` 两次 `RESCUE` 恢复后 `PROBE` 转出误触 `LINE_AMBIGUOUS`）、`002220`（`observe`、`22.36 s` 第 2 障无视觉 `RESCUE` 超时）。实跑录像中亦多次出现 `PASS` 外轮顶满 `[340, 180]` / `[180, 340]`。
-2. **进阶版等比避障提速改码（保持循迹上限 `340` 不变）**：
-   - `./小车最新版_R08-FT/src/motor_stm32.h`、`./小车最新版_R08-FT/build.py`、`./小车最新版_R08-FT/tests/run.sh`：将电机硬件上限 `MOTOR_PWM_LIMIT` 从 `340` 提升至 `380`。
-   - `./小车最新版_R08-FT/src/control.c`：新增 `TRACK_MAX_PWM = TRACK_MAX_PERCENT * 10`（`340`），更新 `_Static_assert(MOTOR_PWM_LIMIT >= TRACK_MAX_PWM)`，并将 `clamp_track_pair()`、`Control_Step()` 的循迹上限全部绑定到 `TRACK_MAX_PWM`，确保普通循迹与第 4 障后提速仍严格封顶 `340`。
-   - `./小车最新版_R08-FT/src/obstacle_avoidance.c`：仅放宽纯编码器闭环巡航段 PWM（`SHIFT_OUT_PWM` `230→260`、`DRIVE_PWM` `255→285`、`OPEN_PASS_PWM` `265→295`、`REJOIN_PWM` `235→255`）并按同比例同步放宽纠偏限幅（`HEADING_PWM_LIMIT` / `REJOIN_HEADING_PWM_LIMIT` `85→95`、`HEADING_GAIN` `7→8`、`AVOID_PWM_MAX` `340→380`，`285±95=[380,190]` 维持外/内轮比 `2.00`）；`TURN_OUT`、`SCAN`、`CONTACT_PWM (190)`、`ALIGN`、`VERIFY` 与所有几何半径/距离阈值全未改动。
-3. **测试与 ARM 编译验证（全部在最终改码后运行通过）**：
-   - `gcc` 与 `arm-none-eabi-gcc`（`-std=c11 -Wall -Wextra -Werror -Wconversion -fsyntax-only`）对 `src/control.c`（开/关 `PA6_AVOIDANCE`）、`src/obstacle_avoidance.c`、`src/motor_stm32.c` 语法全过，引脚负向门控通过。
-   - 原有核心测试在 `-DMOTOR_PWM_LIMIT=380` 下全过：`test_auto`、`test_line_follow`、`test_vision_uart`、`test_pin_check`、`test_blackbox`、`test_pwm`。
-   - 通过独立临时沙盒运行（排除既有 `c1e2df7` `2000ms/10000ms/150` 预算旧断言：`test_obstacle_avoidance.c:305`、`test_rejoin.c:237/448`、`test_integrated.c` 3 个旧用例）：
-     - `test_obstacle_avoidance` **34/34** 非预算仿真全过、`test_rejoin` **13/13** 非预算用例（含 `test_late_stripe` 其余断言）全过、`test_integrated` **13/13** 非预算用例全过，且新增校验确认 `post_obs4` 与拐弯期间循迹 PWM 严格 `<= 340`、`hold_heading(285, 20, 95) == [380, 190]`、`REJOIN` 触线立即回落 `190`、`TURN_OUT` 保持 `255`。
-   - `python build_r08.py --output-dir build/avoid-boost-candidate` 零警告生成新 HEX：`./小车最新版_R08-FT/build/avoid-boost-candidate/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex`（`34168` 字节 / `33.37 KB`、`34` 页 `[0x08000000, 0x08008578)`、`sp=0x20005000`、`reset=0x08006305`、`NAV2 | MAP3.1` 横幅完整、SHA-256 `f352287b5828ee1f725c02165424dc4a7bd888b7e76207a55751d4f4ef05fb3c`）；保留上一版 `build/smooth-track-candidate/` 作回退。
-
-### 2026-12-15 00:10 Antigravity · 通过 `COM6` 烧录新版第 4 障后左急弯提速固件并验证上电与黑匣子保留
-1. **串口识别与候选固件核验**：
-   - 更换数据线后，Windows 与 `STM32_Programmer_CLI.exe -l` 识别到 `COM6`（`USB-SERIAL CH340K`，`wch.cn`）。
-   - 烧录前核对目标固件 `./小车最新版_R08-FT/build/smooth-track-candidate/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex` SHA-256，实测与构建值完全一致：`55c7f7e48f2c7943915024f8777a70ecbed122da7bc462da4a9605ec2c9b33d4`（`34172` 字节 / `33.37 KB`，`34` 页 `[0x08000000, 0x0800857c)`）。
-2. **保留黑匣子页串口烧录与回读校验（均以实测退出码 0 验收）**：
-   - 使用临时纯 ASCII 路径副本规避编程器中文路径问题，在 `COM6`（`57600 8E1`）连接 STM32 BootLoader（`Chip ID: 0x410`、`BootLoader protocol version: 2.2`）。
-   - 仅擦除闪存扇区 `[0 33]`（严格保留 `0x0800FC00` 黑匣子扇区），写入完成耗时 `9.085 s`、全量回读校验耗时 `7.891 s`，输出 `Download verified successfully` 与 `Start operation achieved successfully`（退出码 `0`），临时副本随后清理。
-3. **只读启动日志与 RDK 遥测复核**：
-   - 烧录启动后以 `115200 8N1` 只读采集 `COM6`（`5045` 字节），确认新版启动横幅：`SONAR AVOIDANCE | R08-FT | NAV2 | MAP3.1` 与 `R08-FT CORNER LINE | CH1 LEFT | 200 Hz | LOSS CONFIRM 40 ms | PROBE 3 s | WAIT 3 s`，且 `=== LAST RUN BLACKBOX ===` 至 `=== END BLACKBOX ===` 历史黑匣子完整保留（记录到末笔 `t=39180 S=FIN`、`E=63506,64355`）。
-   - 同时查询 RDK `http://10.133.36.170:8080/telemetry`（`HTTP 200`），确认 `mode="live"`、`calibrated=true`、视觉 `camera=true`、`healthy=true`（`fps≈17.84`），以及待命帧 `WAIT ALL_BLACK G=00100010 ST=AMBIG`、`AVOID=FOLLOW FAULT=-`、`ENC=0,0`（接线下载状态下 `VIS=TIMEOUT(rx=0,bad=0)` 属正常待恢复跳线现象）。
-
-### 2026-12-14 23:58 Antigravity · 实现第 4 障后大左急弯提速、终点前 `900 mm` 降速与外路急弯限步并编译新 HEX
-
-- **改动范围（不碰避障状态机）**：仅改 `./小车最新版_R08-FT/src/control.c` 与 `./小车最新版_R08-FT/tests/test_auto.c`；未改 `obstacle_avoidance.c/.h` 与 `line_follow.c/.h`。
-- **核心改进（`./小车最新版_R08-FT/src/control.c`）**：
-  1. **第 4 障后大左急弯专项提速（`250..900 mm`）+ 提前降速进终点**：新增 `POST_OBS4_BOOST_END_MM = 900`、`POST_OBS4_BASE_PERCENT = 31`、`POST_OBS4_CURVE_MIN_PERCENT = 22`、`POST_OBS4_CORNER_LEFT_PERCENT = 33`（附 `_Static_assert` 保护）；`avoidance_allows_track()` 仅在 `!slow_handoff && completed_bypasses >= 4` 且出障轮均里程落在 `250..899 mm` 时点亮 `post_obs4_boost`。提速期间直道/缓弯基速提至 `31%`（下限 `22%`）、左向（`ctrl_error < 0`）P 项微增 `1.15x` 收紧左弯半径、`CORNER_LEFT` 外轮提至 `33%`（`CORNER_RIGHT` 维持 `28%`）；同时超声前探限速（`AVOID_LIMIT_TRACK`）仍绝对优先压低 `track_limit`。
-  2. **终点识别与减速解耦 + `90 ms` 斜扫兜底**：`finish_ready` 在第 4 障后 `>= 1000 ms` 依然照常开启终点检测防漏停，但仅当 `!post_obs4_boost`（即走满 `900 mm` 之后，相对实测最短终点 `1396 mm` 留足约 `500 mm` 调姿缓冲）才把 `track_limit` 强制压回 `SLOW_TRACK_PWM = 220`；同步将 `FINISH_SWEEP_MS` 从 `60` 放宽至 `90 ms` 兜底斜穿终点。
-  3. **全圈外路急弯分段转向限步**：在 `smooth_track_pwm()` 内，中心与中偏区（`|err| < 24 mm`）保持 `TRACK_STEER_STEP_PM = 10`（5 ms）确保直行与缓弯丝滑；进入最外两路（`offset >= TRACK_OUTER_ERR_MM = 24 mm`）放宽至 `TRACK_OUTER_STEER_STEP_PM = 30‰ / 5 ms`，避免全速突入急弯时爬坡滞后。
-- **主机与交叉编译测试结果（全部在最终改码后运行通过）**：
-  - `gcc -std=c11 -Wall -Wextra -Werror -Wconversion` 引脚负向门控（`MOTOR_PINOUT=1/2`、`CH1_IS_LEFT=0`）、`src/control.c` 语法检查（开/关 `PA6_AVOIDANCE`）、`arm-none-eabi-gcc -Wconversion -fsyntax-only`（开/关 `PA6_AVOIDANCE`）全部 `PASS`。
-  - `test_auto`（`40/3000/3000` 与 `-Wconversion`，含更新后的 `CH2+CH3` 外路跃迁检查与第 6 项 `CH1+CH2` 急弯限步检查）、`test_line_follow`、`test_vision_uart`、`test_pin_check`（含 `-Wconversion`）与 `test_blackbox`（同 `run.sh` `-Wall -Wextra -Werror`）全部 `PASS`。
-  - 临时外部集成测试运行 `test_integrated.c` 中除 `c1e2df7` 旧预算用例外的全部 `13/13` 项函数（含 `test_stable_profile`、`test_bypass_rejoins_tracking`、`test_finish_line_with_avoidance_guard`、`test_finish_sweep`）全部 `PASS`，并新增 `test_post_obs4_left_boost_and_finish_guard()` 实证：`0..249 mm` 保持 `220`、`250..899 mm` 提速至 `310/310`、左弯增效、`CORNER_LEFT=[0,330]`/`CORNER_RIGHT=[280,0]`、超声限速 `<=220` 覆盖并可恢复、窗口内 `0xFF` 照常停终点、越过 `900 mm` 立即降回 `220`、`80 ms` 斜扫停/超 `90 ms` 拒停全部 `PASS`。
-  - 未动且保留既有 `c1e2df7` 旧预算失败用例：`test_obstacle_avoidance:305`、`test_rejoin:448` 与 `test_integrated.c` 的 3 个旧预算函数（`test_map_wait_and_limits`、`test_navigation_commands`、`test_bypass_rescue`）。
-- **ARM HEX 构建与烧录端口状态**：
-  - 执行 `python ./小车最新版_R08-FT/build_r08.py --toolchain <GNU Arm tools/bin> --output-dir ./小车最新版_R08-FT/build/smooth-track-candidate` 零警告生成 `./小车最新版_R08-FT/build/smooth-track-candidate/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex`。
-  - 逐行 Intel HEX 校验确认：`34172` 字节、`34` 页、`[0x08000000, 0x0800857c)`（避开 `0x0800FC00` 黑匣子页）、`sp=0x20005000`、`reset=0x08006309`、含 `NAV2 | MAP3.1` 启动横幅、SHA-256 `55c7f7e48f2c7943915024f8777a70ecbed122da7bc462da4a9605ec2c9b33d4`。
-  - 只读探测 `STM32_Programmer_CLI -l` 与串口列表均返回 `0` 个设备，待用户接好下载线进入下载模式并确认后烧录。
-
-### 2026-12-14 23:39 Antigravity · 切回 `live` 模式后 4 趟有效实跑复盘（3/4 完赛）与第 4 障后大左急弯提速分析
-
-- **取证范围与排除项**：通过 RDK `http://10.133.36.170:8080/runs` 只读拉取切回 `mode="live"` 后 `23:25–23:31` 全部 6 趟录像及关键原帧。排除 2 趟 `1.20 s` 误起跑：`run-20261214-232559-1267399b`（`max_enc=4`, `STOP LINE_AMBIGUOUS`）与 `run-20261214-232833-2878ce48`（`max_enc=4620`, `STOP LINE_AMBIGUOUS`）。
-- **4 趟有效实跑逐轮实证（全程 `mode="live"`）**：
-  1. `run-20261214-232610-eca8e7a3`（`33.92 s`, `enc=[63139, 64620]`, **`STOP FINISH`**）：3 障通过（`SONAR / SCAN / SCAN`，均 `SD=1`），`FOLLOW` 178 帧（`non10=115`, `corner=21.3%`, `center_mean|d|=4.2`）。因仅计 3 次绕障未立即触发 `all_bypassed`，末障 `VERIFY_EXIT` 后在 `259..736 mm` 阶段仍未受 220 封顶限制，以 `[200,296] / [172,292] / [256,304]`（均速约 `411 mm/s`）稳过左弯前半段直至 `long_approach` 接管降速，实证该大左弯完全支持更高 PWM 稳定过弯。
-  2. `run-20261214-232808-0c09dc99`（`19.92 s`, `enc=[26793, 26695]`, 人工抱起停机）：第 1 障 `BY=VISION SD=-1` `2.16 s` 快速通过；第 2 障无视觉侧别建议走 `SCAN (LF/RF=163/174 -> SD=-1)`，`ALIGN`（`#130..#139`）两次触线未锁退回 `REJOIN->RESCUE`（`#144, 12360 ms`）；`live` 下 RDK 连续下发 `MAP_DRIVE`（`USED=4`，盲走约 `1150 mm`），因编码器/轮距未标定导致位姿漂移、车体偏出白区朝垫面边沿黑色图案驶去，`#184 (17000 ms)` 被人工抱起（`m=11111111`，超声跳至 `3229/65535`，`#204` 原帧证实抱起停于场地边沿）。
-  3. `run-20261214-232923-ba2811a6`（**`32.40 s`**, `enc=[61774, 62053]`, **`STOP FINISH`**）：4 障全过且全部 `BY=VISION`（`SD=-1 / -1 / -1 / +1`，耗时 `2.28 / 2.24 / 3.40 / 2.40 s`）；`FOLLOW` 177 帧（`non10=115`, `corner=16.4%`, 全程仅 1 次 `PROBE`, `lost=1.7%`, `center_mean|d|=4.4`）。出第 4 障后 `1618 mm` 大左弯全程被 `finish_ready` 锁死在 `maxPWM=220`（`41/51` 帧左转，多段 `[110, 220]`），仅末段就耗时 **`6.16 s`（`263 mm/s`）**。
-  4. `run-20261214-233136-2207f86c`（`33.80 s`, `enc=[63497, 64349]`, **`STOP FINISH`**）：4 障全过（`VISION SD=1 / SONAR SD=-1 / SONAR SD=-1 / VISION SD=1`）；`FOLLOW` 182 帧（`non10=116`, `corner=22.5%`, `probe_entries=4`, `center_mean|d|=3.1`）。出第 4 障后 `1554 mm` 大左弯同样全程被锁死在 `maxPWM=220`，耗时 `4.56 s`（`341 mm/s`）。
-- **同场 `live` 完赛对照（烧录前 `21:33/38/42` vs 烧录后 `23:26/29/31`，各 3 趟）**：
-  - 平均完赛耗时：`35.66 s -> 33.38 s`（缩短 `2.28 s`）；
-  - 中心区（`00011000/00010000/00001000` 等）平均左右轮差：`12.1 -> 3.9`（降幅 68%）；单中探头中位差：`20.0 -> 5.0`；
-  - 急弯硬刹占比 `23.3% -> 20.1%`（`232923` 低至 `16.4%`）；全白占比 `4.1% -> 3.7%`；`PROBE` 触发频次 `2.12 -> 2.05 / 100f`；`yaw_flips` `12.9 -> 12.3 / 100f`、`pwm_flips` `12.9 -> 11.4 / 100f`。
-- **第 4 障后大左急弯结构与限速瓶颈（实测 5 趟 `STOP FINISH` 统计 + 用户固定赛道先验）**：
-  - **固定赛道先验（用户明确确认）**：避完第 4 个障碍物后，轨道必然有一段连续向左急弯（威尼斯→米兰→罗马终点）可放心加速；5 趟完赛从末障 `VERIFY_EXIT` 至 `STOP FINISH` 实测编码器均程为 `214223` `1396 mm`、`233136` `1554 mm`、`213333` `1561 mm`、`232923` `1618 mm`、`232610` `1767 mm`（出障约 `250–300 mm` 后进入约 `180°–190°` 连续左弯）。
-  - **末段慢爬瓶颈根因（`./小车最新版_R08-FT/src/control.c`）**：第 4 障结束后 `slow_handoff`（`HANDOFF_SLOW_MS = 1000 ms && twice >= 500 mm`）刚退出，由于 `completed_bypasses >= 4`（`all_bypassed`），`finish_ready`（`FINISH_FINAL_GUARD_MS = 1000 ms`）立即无缝接管并把 `track_limit` 一律压到 `SLOW_TRACK_PWM = 220`（导致 `11000000` 左弯被缩成 `[110, 220]`），平白拖慢末尾 `1.3 m` 左弯。
-  - **终点横线触线实测复核（23:46 验证用户斜切担忧成立）**：调取全部 6 趟 `STOP FINISH`（`213333 / 213802 / 214223 / 232610 / 232923 / 233136`）末 12 帧实证：`232923`（`rem=13 mm yaw=15.1° -> m=11111100`）与 `232610`（`11111100`）停机瞬间**恰好只踩中 6 路黑**；`233136` 在最后 `111 mm` 内靠 4 帧 `[0, 220]` 急左转把车头从 `25.6°` 拉正到 `1.5°` 才扫到 7 路；`213333/213802/214223` 停机帧均只见 `3–4` 路黑，全靠 `finish_swept()`（`>=4` 路在 `FINISH_SWEEP_MS = 60 ms` 内扫全 `0xff`）停下。因为最后 `250 mm` 仍带弯出线，若加速到 `1150 mm` 才减速，高车速易放大进线斜角（压线只剩 4–5 路，且可能误触发 `wide_corner_hint -> CORNER_LEFT` 打断 `60 ms` 扫全），因此拟将提速窗口严格收紧为 `250..900 mm`，留足 `~500 mm` 提前降回 `220` 拉正车身再过终点。
-
-### 2026-12-14 23:16 Antigravity · 平滑循迹固件烧录后 4 趟有效实跑只读复盘
-
-- **取证范围与排除项**：通过 RDK `http://10.133.36.170:8080/runs` 只读拉取烧录后 `22:52–22:58` 全部 7 趟录像遥测及关键原帧。按用户要求排除末尾/未动的电机未上电或驱动掉电 3 趟：`run-20261214-225212-73385c6b`（`enc=0`）、`run-20261214-225838-33ea8066`（`enc=0`）、`run-20261214-225856-ee802a49`（`1.20 s`，`max_enc=86`）。有效 4 趟起步前 600 ms 均速依次为 `2437 / 2577 / 2658 / 2888 c/s`，证实该 4 趟期间动力充足，驱动掉电发生在之后的 `22:58`；且 4 趟 `FOLLOW` 分别包含 `11 / 30 / 27 / 82` 帧非 10 整数倍的千分比 PWM，确认实跑均运行 `./小车最新版_R08-FT/src/control.c` 新版平滑循迹固件。
-- **4 趟实跑逐轮实证（全程 `mode="observe"`）**：
-  1. `run-20261214-225309-981c5f91`（`11.48 s`，`enc=[8483, 8979]`，`STOP AVOIDANCE / LINE_TIMEOUT`）：
-     - `#55 (1760 ms)` 遇第 1 障（右侧黄塔），RDK 给出 `side_hint=2 (LOCAL_LINE/SCAN_CONFIRM)` 被 `observe` 模式拦截。STM32 走 `SCAN`（`LF/RF=147/174 -> SD=-1`）左绕后，在 `#80..#89` 两次进 `ALIGN`（`G=00000001 -> 00000000 -> 00011000 -> 00000011`）均未锁住，退回 `REJOIN` 偏入纯白区（`#82` 原帧见黑线已在左边缘、前方为“玉门关”字样；`#96` 原帧前方仅见空白垫面与左上角图文边角）。`#95 (6520 ms)` 转入 `RESCUE`，因 `observe` 下 RDK 不下发救援包（`GUIDE=HOLD WHY=STALE USED=0`），原地刹停满 5 s 超时停机。
-  2. `run-20261214-225439-f240756f`（`17.84 s`，`enc=[24081, 24110]`，`STOP LINE_AMBIGUOUS`）：
-     - 第 1 障左绕通过（`VERIFY_EXIT=OK LR_MM=37,23`）。绕后 `seg1`（`#93..#123`）S 弯差速平缓（`med|L-R|=74.0`，明显低于旧版同段 `110..160`），`slow_handoff` 结束后于 S 弯拐点有 1 次 `320 ms PROBE`（`#105..#107`）并正常找回。
-     - `#126 (10480 ms)` 遇第 2 障（原帧 `#128` 确认右侧为黄色阿凡提人偶，左侧开阔），RDK 准确判出 `side_hint=2 (CURRENT_PIN)` 被 `observe` 拦截；STM32 纯超声 `SCAN` 测得 `LF/RF=168/154` 误选 `SD=+1` 右绕并外偏离开黑线。`#166/#171` 原帧证实车头直接驶上**“喀什（疏勒）”彩色风景图与文字/黄旗图案**并在 `m=00111000` 上通过 `VERIFY_EXIT=OK (EXT=1 BEND=1 LR_MM=22,74 G=00011100)`；随后 `#174..#186` 在暗色图文及垫面边缘打转，连续触发 `m=11111111` 满 `600 ms` 后报 `STOP LINE_AMBIGUOUS`（`#186` 原帧已到垫面边缘与图文旁）。
-  3. `run-20261214-225544-32d5644f`（`20.24 s`，`enc=[21540, 22994]`，`STOP AVOIDANCE / LINE_TIMEOUT`）：
-     - 第 1 障左绕通过（`4.32 s`，`VERIFY_EXIT=OK LR_MM=28,34`），`seg1`（`#97..#125`，`med|L-R|=61.0`）平稳到达第 2 障。
-     - `#126 (9802 ms)` 第 2 障（`#128` 原帧同为右侧黄人偶）RDK 再给 `side_hint=2 (SCAN_CONFIRM)` 仍被 `observe` 拦截；STM32 `SCAN (LF/RF=183/174)` 再次误选 `SD=+1` 右绕，`REJOIN` 一路外偏远离黑线（`#160` 原帧黑线已在画面最上方远端），`#173 (15322 ms)` 停在“喀什（疏勒）”彩图前入 `RESCUE`（`GUIDE=HOLD WHY=STALE`）干等 5 s 超时停机。
-  4. `run-20261214-225630-0418dffb`（`31.00 s`，`enc=[44045, 43282]`，`STOP AVOIDANCE_STALL`）：
-     - 连续通过第 1 障（`SD=-1 BY=SCAN`）、第 2 障（`#123`，右人偶下纯超声 `1442/192/661 -> SD=-1 BY=SONAR`，与 RDK `sh=2` 一致，`1.48 s` 过障）与第 3 次绕行（`#181..#202`）。第 3 次绕行前（`seg2 #178..#180`），全速 `280` 进入急左弯时由 `00011000` 连续外偏至 `11000000` 并丢线进 `PROBE`（`#181` 原帧黑线在画面左侧，右超声距第 3 障仅 `43 mm`），由 `NEAR_R 47/34 mm` 触发 `SD=-1 BY=SONAR` 在 `1.76 s` 内顺势左绕回线。
-     - `#240..#295` 遇第 4 障（`#248` 原帧确认右侧大黄色建筑模型靠近赛道），RDK 虽给出 `sh=2 (LOCAL_LINE)` 但被 `observe` 屏蔽；前超声在 `CHECK` 时两次因瞬时失锁取消（`167->CLR`、`59->CLR`），直到距离仅 `46 mm`（`#249`）才启动 `TURN_OUT SD=-1 (CLR/46/43)`。`#263` 触线 `ALIGN_STAGE=1` 时右超声紧贴障碍（`24 mm`）触发 `VERIFY_EXIT=RANGE` 退回 `PASS->ALIGN`，`#268..#273` 发出左转纠偏 `pwm=[135, 305]` 时右轮编码器锁死（`dR=0/+1`）、左轮单侧推进（`dL=+118..+13`），车头反向右偏（`yaw 156.0°->177.5°`、`rng_R=21..50 mm`），证实车体右侧与右轮物理卡挂在黄色障碍底座角上；`#273..#295` 双轮零位移持续 `2.76 s` 触发 `STOP AVOIDANCE_STALL`。
-- **平滑循迹量化对照（post `22:53–22:56`, `n=249` vs pre `21:33/38/42`, `n=566`）**：
-  - **直行与微偏去抖效果明确**：中心区（`00011000/00010000/00001000/00111000/00011100`）平均左右轮差 `mean|L-R|` 由 `12.1` 降至 `4.8`（降幅 60%）；单中探头（`00010000/00001000`）中位差 `med|L-R|` 由 `20.0` 降至 `6.0`；`yaw` 换向由 `12.9 -> 12.0 / 100f`、PWM 换向由 `12.9 -> 11.6 / 100f`；绕后 `seg1` S 弯 `med|L-R|` 由 `110..160` 降至 `61..81.5`，`seg2` 由 `80..100` 降至 `52.0` 且急弯帧由 `15..21` 减至 `8` 帧；绕后 1 s 低速交接窗内 `probe=0`。
-  - **急弯滞后特征**：全速 `280` 突入急弯时，外缘探头占比 `40.8% -> 45.4%`、全白占比 `4.1% -> 7.6%`、`PROBE` 触发频次 `2.12 -> 3.21 / 100f`、`corner` 触发 `9.19 -> 11.24 / 100f`（见 `225630 seg0 #45..#48` 与 `seg2 #178..#181`）。主因是 `./小车最新版_R08-FT/src/control.c` 中 `smooth_track_pwm()` 对全偏离范围统一施加了 `TRACK_STEER_STEP_PM = 10`（每 5 ms 限步）与 20 ms 微分滤波/±30 限幅，从直道 `280/280` 切到外两路（`|err| >= 24 mm`）时转向输出需多拍爬坡才能到位。
-
-### 2026-12-14 22:47 Antigravity · 经本机串口 CH340K 烧录平滑循迹固件并验证启动
-
-- **烧录目标**：`./小车最新版_R08-FT/build/smooth-track-candidate/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex`（`33988` 字节、`34` 页、`[0x08000000, 0x080084C4)`，SHA-256 `56fc8ced4d80df85fe22613e781ca42cacb3eb065ed09a9692a6c19fa77dc057`）。
-- **烧录与回读校验**：用户接入本机串口下载线（`USB-SERIAL CH340K`）并确认状态后，通过 `STM32_Programmer_CLI`（`57600 8E1`）识别 `Chip ID: 0x410`、`BootLoader protocol version: 2.2`（STM32F101/F102/F103 Medium-density），仅擦除 `[0..33]` 扇区（保留末尾 `0x0800FC00` 黑匣子页），写入 `File download complete`（`9.025 s`），逐字节回读 `Download verified successfully`（`7.881 s`），并执行 `RUNNING Program ... 0x8000000`（`Start operation achieved successfully`，退出码 `0`）。
-- **启动与双端遥测验证**：
-  - 本机串口 `115200 8N1` 只读监听 `2.5 s` 捕获完整启动横幅 `SONAR AVOIDANCE | R08-FT | NAV2 | MAP3.1`、`R08-FT CORNER LINE | CH1 LEFT | 200 Hz | LOSS CONFIRM 40 ms | PROBE 3 s | WAIT 3 s`、完整保留的上轮黑匣子记录 `=== LAST RUN BLACKBOX ===`（至 `t=42440 S=FIN`），以及连续待机状态 `WAIT ALL_BLACK G=00111110 ST=AMBIG`、`AVOID=FOLLOW FAULT=- L=NO_ECHO F=NO_ECHO R=NO_ECHO ENC=0,0`、`VIS=TIMEOUT(rx=0,bad=0)`。
-  - RDK `http://10.133.36.170:8080/telemetry` 同步收到新固件发出的 `gray="00111110"`、`state="WAIT"`、`avoid="FOLLOW"`（当前 `mode="observe"`、`calibrated=true`）。
-
-### 2026-12-14 22:43 Antigravity · 探测新热点 RDK 10.133.36.170 连通性
-
-- **HTTP `/telemetry` 在线状态**：`curl http://10.133.36.170:8080/telemetry` 实测可达，返回 `mode="observe"`、`calibrated=true`、相机 `fps=26.85`、`record.key=""`（录像空闲），STM32 当前仍在正常待机循环输出 `WAIT ALL_BLACK G=00111111 ST=AMBIG` 与 `AVOID=FOLLOW FAULT=- L=NO_ECHO F=NO_ECHO R=NO_ECHO ENC=0,0`（尚未按 `BOOT0 + RESET` 进入下载模式）。
-- **SSH 探测**：`ssh -o BatchMode=yes sunrise@10.133.36.170` 连接端口正常但返回 `Permission denied (publickey,password)`（本机尚未配置免密密钥或密码）。
-
-### 2026-12-14 22:39 Antigravity · 编译校验平滑循迹候选 HEX，因未连线暂停烧录
-
-- **固件构建**：使用本机 STM32CubeIDE GNU Arm 14.3 工具链执行 `python ./小车最新版_R08-FT/build_r08.py --toolchain <GNU Arm tools/bin> --output-dir ./小车最新版_R08-FT/build/smooth-track-candidate`（`-mcpu=cortex-m3 -mthumb -std=c11 -Os -Wall -Wextra -Wconversion -Werror`），零警告生成 `./小车最新版_R08-FT/build/smooth-track-candidate/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex`。
-- **HEX 完整性校验**：逐行校验 Intel HEX 校验和与连续布局，确认总长 `33988` 字节（`34` 页），范围 `[0x08000000, 0x080084C4)`（严格避开末尾 `0x0800FC00` 黑匣子页），`sp=0x20005000`、`reset=0x08006251`，含 `NAV2 | MAP3.1` 启动横幅，HEX SHA-256 为 `56fc8ced4d80df85fe22613e781ca42cacb3eb065ed09a9692a6c19fa77dc057`。
-- **硬件探测与阻塞原因**：连续执行 `STM32_Programmer_CLI -l` 与本机串口探测，均返回 `0` 个 DFU / J-Link / ST-Link / UART 串口设备；`ssh sunrise@172.20.10.2` 连接超时（本机未接入 RDK 热点网段）。依据“先核对设备再烧录”原则，未执行任何擦写动作，未改动已有 `build/` 下历史固件。
-
-### 2026-12-14 22:31 Antigravity · 实现退出避障后的平滑循迹控制（本地待编译烧录）
-
-- **改动范围（严格不碰避障层与基础传感器解码）**：仅改动 `./小车最新版_R08-FT/src/control.c` 与 `./小车最新版_R08-FT/tests/test_auto.c`，未改动 `obstacle_avoidance.c/.h` 与 `line_follow.c/.h`；明确拒绝第 ③ 条“改避障内垂直回线”以免影响现有避障与横穿对齐逻辑。
-- **核心改进（`./小车最新版_R08-FT/src/control.c`）**：
-  1. **中心容错区与单中探头微调**（`smooth_track_pwm()`）：非分岔正常循迹下，CH4+CH5 同亮且 `|error_mm| <= 6.0f`（`0x18`/`0x1C`/`0x38`/`0x3C`）视为居中 `ctrl_error = 0`（保持 4 路偏置弯道 `0x1E`/`0x78` 响应）；仅单中探头（`0x08` 或 `0x10`）压线时偏差缩至 `25%`（`±1.5 mm`），经千分比输出 `set_drive_pwm_pm()` 输出 `277/283` 温和微调而非四舍五入抹零。
-  2. **20 ms 微分滤波、限幅、偏离+速率弯道减速与输出速率限幅**：对 `ctrl_error` 求导并做 `tau = 20 ms` 一阶低通滤波与 `±30` 千分比（`±3%`）D 项限幅；同时按 `|ctrl_error| > 12 mm` 与 `|filtered_rate| > 120 mm/s` 下调基速（底限 `200`）；对正交 `(base, steer)` 施加步进限幅（`TRACK_BASE_ACCEL_PM = 10`、`TRACK_BASE_DECEL_PM = 20`、`TRACK_STEER_STEP_PM = 10` / 5 ms），`track_limit` 限速在限幅前后均强制封顶以保证避障前慢速与终点前减速即时生效；急弯（`corner.direction != CORNER_NONE`）、`PROBE`、`WAIT`、`Control_Init()` 与起跑瞬间自动清零平滑状态避免出弯滞后。
-  3. **避障后约 1 秒低速稳态交接**：将 `slow_handoff` 退出条件由仅 `twice >= 2 * 250 mm` 补充为 `twice >= 2 * 250 mm && now - last_avoid_end_ms >= 1000 ms`（`HANDOFF_SLOW_MS = 1000`），保障短距高速滑行时也稳控约 1 s 后再斜坡回升至 280。
-- **验证结果（`gcc -std=c11 -Wall -Wextra -Werror`）**：
-  - `src/control.c`（开/关 `PA6_AVOIDANCE=1`）通过 `-Wconversion -fsyntax-only` 零警告检查。
-  - `test_auto`（含 `-Wconversion` 与新增 `test_smooth_tracking()`，覆盖 4 步 `0x18->0x1C->0x38->0x18` 全程 `280/280`、单中探头 `276/284->277/283`、4 路弯道、跳变限幅及速率减速）、`test_line_follow`、`test_vision_uart`、`test_pin_check`、`test_blackbox` 全部 `PASS`。
-  - 未修改 `tests/test_integrated.c`：原样全量运行仍停在 `c1e2df7` 既有旧断言第 605 行（`pwm_left==150`）；通过临时外部包装调用 `test_integrated.c` 中其余 12 项追踪/避障/交接/终点用例（含 `test_stable_profile`、`test_bypass_rejoins_tracking`、`test_finish_sweep`）全部 `PASS (exit=0)`。
-  - 未动且保留既有待同步用例：`test_obstacle_avoidance`（第 305 行）与 `test_rejoin`（第 448 行）仍停在 `c1e2df7` 之前的 `2000 ms` 预算旧断言。
-
-### 2026-12-14 22:17 Antigravity · 拉取远端 `03680bc` 并完成项目接手
-
-- **仓库同步与核验**：已将 `astra` 工作树 `fetch` 并硬重置至 `origin/astra`（`03680bc613279e2cce11417d88ab33b59daf1d11`），保留未跟踪的 `./小车最新版_R08-FT/build/` 与 `feature/r08-ft-avoidance-finish-v3` 分支引用，未触动无关本地仓库。
-- **代码与规范接手**：已通读 `./Agents.md` 与 `./SESSION_CONTEXT.md`，并逐文件审阅 `c1e2df7` 改动的 5 个文件（`./小车最新版_R08-FT/rdk/navigation.py`、`./小车最新版_R08-FT/src/control.c`、`obstacle_avoidance.c/.h`、`vision_recovery.c`）及相关单测。
-- **本轮边界**：仅按 `./Agents.md` 同步更新 `./SESSION_CONTEXT.md`；未改动源码、未编译或运行测试、未连接或改动 RDK、未烧录 STM32、未 `commit` 或 `push`。
+- **原因核查**：先前 `c1e2df7` 仅提交了 5 个代码文件；本轮每轮同步的是项目根目录的 `SESSION_CONTEXT.md`（位于 Git 仓库外），而 `小组仓库_astra/SESSION_CONTEXT.md`（Git 追踪中，要求相对路径）仍停留在 `2026-12-13 12:55`（`4c6c419`）。
+- **同步与提交**：按 `小组仓库_astra/Agents.md` 规范将根目录最新交接文档转换为相对路径（已核验无 `/Users/` 残留路径、清理尾随空格、`git diff --cached --check` 通过），写入 `小组仓库_astra/SESSION_CONTEXT.md` 并显式提交为 **`03680bc`**（`astra: 同步更新团队交接文档 SESSION_CONTEXT.md（2026-12-14）`，1 file changed, +568/-20）。
+- **推送状态**：本地 `astra` 相对 `origin/astra`（`c1e2df7`）处于 `ahead 1`，因沙箱无法访问本机 GitHub HTTPS 凭据，待用户在 Mac 终端执行 `git -C '.' push origin astra` 推送。
 
 ### 2026-12-14 21:55 Gemini · 核验 `astra` 已成功推送至远端 `c1e2df7`
 
@@ -408,7 +360,7 @@
 
 ### 00:35 分段提速（第 2–3、3–4 障间及末障后弯道）（Antigravity）
 
-- **改动文件**：[control.c](./小车最新版_R08-FT/src/control.c)、[motor_stm32.h](./小车最新版_R08-FT/src/motor_stm32.h#L12-L14)、[build.py](./小车最新版_R08-FT/build.py#L95)、[run.sh](./小车最新版_R08-FT/tests/run.sh#L6)、[test_integrated.c](./小车最新版_R08-FT/tests/test_integrated.c)。
+- **改动文件**：[control.c](小车最新版_R08-FT/src/control.c)、[motor_stm32.h](小车最新版_R08-FT/src/motor_stm32.h#L12-L14)、[build.py](小车最新版_R08-FT/build.py#L95)、[run.sh](小车最新版_R08-FT/tests/run.sh#L6)、[test_integrated.c](小车最新版_R08-FT/tests/test_integrated.c)。
 - **分段策略（基于 `230749` / `230906` 实跑数据：`byp=4` 末段均程 `1828 / 1893 mm`）**：
   - `completed_bypasses < 2`：维持 `28%` 基准 / `34%` 上限 / `20%` 弯道底速 / `28%` 急弯（`kp=0.20, kd=0.002`），保留起跑至前两障稳定性。
   - `completed_bypasses == 2, 3`（第 2–3 与 3–4 障间）：通过 `apply_track_profile()` 与 `corner_outer_percent()` 提至 `34%` 基准 / `42%` 上限（`MOTOR_PWM_LIMIT=420`）/ `26%` 弯道底速 / `33%` 急弯（`kp=0.24, kd=0.003`）；一旦 `post_bypass` 或超声进入 `APPROACH_MM (550 mm)` / `SIDE_SLOW_MM (300 mm)` 仍自动被 `track_limit=220` 压回 `22%` 准备避障。
@@ -423,18 +375,18 @@
 ### 00:07 异常停车后允许网页切换观察/视觉模式（Antigravity）
 
 - **代码改动**：
-  - [navigation.py](./小车最新版_R08-FT/rdk/navigation.py#L255-L266)：`switch_status()` 移除 `elif self.fault_stop:` 拦截，并将 `idle_at` 时效检查限缩为 `not self.fault_stop and not 0 <= time.monotonic()-self.idle_at <= 1.1`（使 `arc2-quiet` 异常停车静默久置后仍保持可切模式；`recording=True` 与运行中锁定保持不变，`transmit()` 因 `self.finished=True` 仍禁止发控制帧，待 STM32 复位后按新模式运行）。
-  - [test_navigation.py](./小车最新版_R08-FT/tests/test_navigation.py#L141-L157)：更新 `test_silent_until_reset`，验证异常停车后录像结束即可切回 `observe` / `live`、期间 `transmit` 保持静默、日志仍暂停至 `RESET` 且复位后保留切换后的模式。
+  - [navigation.py](小车最新版_R08-FT/rdk/navigation.py#L255-L266)：`switch_status()` 移除 `elif self.fault_stop:` 拦截，并将 `idle_at` 时效检查限缩为 `not self.fault_stop and not 0 <= time.monotonic()-self.idle_at <= 1.1`（使 `arc2-quiet` 异常停车静默久置后仍保持可切模式；`recording=True` 与运行中锁定保持不变，`transmit()` 因 `self.finished=True` 仍禁止发控制帧，待 STM32 复位后按新模式运行）。
+  - [test_navigation.py](小车最新版_R08-FT/tests/test_navigation.py#L141-L157)：更新 `test_silent_until_reset`，验证异常停车后录像结束即可切回 `observe` / `live`、期间 `transmit` 保持静默、日志仍暂停至 `RESET` 且复位后保留切换后的模式。
 - **验证与部署**：`/opt/miniconda3/bin/python3 -B -m unittest tests/test_navigation.py tests/test_ribbon.py tests/test_dashboard.py tests/test_analyze_rescue.py tests/test_camera_link.py -v` 39 项全部 `OK`；`git diff --check`、`node --check rdk/map.js` 通过；已部署至 RDK（PID `96888`，SHA-256 `41cfc673...`）。
 
 ### 00:00 修改前提交 `109e6aa`，保持视觉标注不变并松开 `SWEEP/SPIN` 限制（Antigravity）
 
 - **Git 提交**：按要求修改前先在 `小组仓库_astra` 提交 `109e6aa`（`astra: 优化扫描回波保留与避障探线恢复，升级视觉救援策略与判侧看板`，14 个文件 `+836/-112`，本地提交未推送）。
 - **代码改动（未动 `rdk/vision_pipeline.py`）**：
-  - [navigation.py](./小车最新版_R08-FT/rdk/navigation.py)：
+  - [navigation.py](小车最新版_R08-FT/rdk/navigation.py)：
     1. `_room_reason()` 仅保留 `verified_on_mat` 校验、`route_end` 与实时三向超声 `min(ranges) >= 330 mm` 净空门槛；只有当位姿本身可信（`self._localized(320.) and not self.relock_pending`）时，才叠加检查场边留白、障碍排除半径与车后历史净空，不再在灰度重锁或误差漂移后卡死安全的原地 `SWEEP`/`SPIN`。
     2. 当 `MEM`（`bearing is None`）与 `MAP`（`not cal_ok or offset is None`）均不可用时，`SWEEP` 延时由 `0.85 s` 缩至 `0.45 s`、`SPIN` 由 `1.45 s` 缩至 `1.15 s`，在 STM32 `2 s` 空等超时前更早转动寻线。
-  - [test_navigation.py](./小车最新版_R08-FT/tests/test_navigation.py#L456-L476)：更新 `test_sweep_and_spin_unlock_when_error_exceeds_260`，覆盖 `relock_pending=True` + `clear` 清空 + 大误差下的 `SWEEP/SPIN` 解锁，以及 `dist=200 (CLEARANCE)` 与 `route_end=True (UNLOCALIZED)` 保护。
+  - [test_navigation.py](小车最新版_R08-FT/tests/test_navigation.py#L456-L476)：更新 `test_sweep_and_spin_unlock_when_error_exceeds_260`，覆盖 `relock_pending=True` + `clear` 清空 + 大误差下的 `SWEEP/SPIN` 解锁，以及 `dist=200 (CLEARANCE)` 与 `route_end=True (UNLOCALIZED)` 保护。
 - **验证与部署**：`/opt/miniconda3/bin/python3 -B -m unittest tests/test_navigation.py tests/test_ribbon.py tests/test_dashboard.py tests/test_analyze_rescue.py tests/test_camera_link.py -v`（39 项全部 `OK`）、`git diff --check`、`node --check rdk/map.js` 全部通过；离线回放 `235154` 第 299–315 帧自 `dt=0.52 s` 起即稳定输出 `SWEEP (100 / -100)`；已同步部署至 RDK（PID `93836`，SHA-256 `96a3b24a...`）。
 
 ### 23:54 `235154` 跑车复盘与系统“阻止救车”根因汇总（Antigravity 只读诊断）
@@ -448,10 +400,10 @@
 ### 23:48 修复 RDK 救援远线引导与 `MAP/SWEEP/SPIN` 误锁并部署（Antigravity）
 
 - **代码改动（仅改 RDK，无需重烧 STM32）**：
-  - [navigation.py](./小车最新版_R08-FT/rdk/navigation.py)：
+  - [navigation.py](小车最新版_R08-FT/rdk/navigation.py)：
     1. 新增 `_rescue_ribbon_offset()` 与 3 帧一致性门控（`rescue_ribbon_streak >= 3`、`abs(diff) <= 25`），仅在 `RESCUE` 授权期（`n.window is not None and n.allowed`）、`not hard_ambig`、`not image.obs_side` 且常规 `strong` 未触发、`self.scan_start is None` 时，利用已通过线宽/白布/去字校验但未满足 `NEAR_ROW_MIN=158` 的连续黑线（`len(ribbon) >= 8`、`bottom >= 90`、`bottom - top >= 24`）生成保守 `LIVE` 引导（`reason='RESCUE_RIBBON'`、`speed_hint=24`、偏移限幅 `±85`）。
     2. `_map_offset()` 误差上界放宽至 `320.`（与 `dist > 315` 对齐）；新增 `_room_reason()`，将仅在超声 `>= 330 mm` 净空下执行的原地 `SWEEP`/`SPIN` 定位误差门槛放宽至 `420.`，场边安全留白误差项钳位为 `min(self.error, 200.)`（消除 `error=281, y=459` 误锁），同时不再把定位缺失显示为 `NO_NAV` / `CLEARANCE`，改为精确区分 `UNLOCALIZED` 与 `CLEARANCE`。
-  - [test_navigation.py](./小车最新版_R08-FT/tests/test_navigation.py#L428-L473)：新增 `test_rescue_ribbon_guides_far_track_under_calligraphy` 与 `test_sweep_and_spin_unlock_when_error_exceeds_260`。
+  - [test_navigation.py](小车最新版_R08-FT/tests/test_navigation.py#L428-L473)：新增 `test_rescue_ribbon_guides_far_track_under_calligraphy` 与 `test_sweep_and_spin_unlock_when_error_exceeds_260`。
 - **验证与部署**：
   - `/opt/miniconda3/bin/python3 -B -m unittest tests/test_navigation.py tests/test_ribbon.py tests/test_dashboard.py tests/test_analyze_rescue.py tests/test_camera_link.py -v` 39 项全部 `OK`；`git diff --check`、`node --check rdk/map.js` 通过。
   - 离线回放 `233430` 第 109–125 帧救援窗口：第 112 帧起 `proposal='LIVE' (RESCUE_RIBBON), valid=True, off=+68, spd=24`，第 117 帧起 `sweep='READY'`，第 123 帧起 `spin='READY'`。
@@ -833,11 +785,11 @@ STM32 始终负责电机输出和最终制动。RDK X5 全程观察、估计车�
 ### 前序工作记录（Antigravity，截至 11:01）
 
 1. **已完成 `origin/astra`（`9af7c2a`）与本地优化（`fcc5ffb` + 3 项改动→`a530ed9`）的增量合并，生成 `e0ba785`（未推送）**；
-   - **保留我方全部实车优化**：[control.c](./小车最新版_R08-FT/src/control.c) 的 `PROBE_PWM_PERCENT = 25`、`FINISH_ARM_AFTER_MS = 10000`、`FINISH_POST_AVOID_MS = 2500`、`FINISH_CONFIRM_MS = 10`、`finish_bar_seen()`（`>= 7/8` 路黑）；[obstacle_avoidance.c](./小车最新版_R08-FT/src/obstacle_avoidance.c) 的侧向近障记忆（`SIDE_NEAR_MEM_MM = 240` / `SIDE_MEMORY_MS = 450` / `SCAN_SIDE_SKIP_MM = 220`）、`SCAN_MIN_FRONT_MM = 115` 与实车提速档位（`REJOIN_PWM = 235`、`ALIGN_ADVANCE_PWM = 220`、`SHIFT_OUT_PWM = 230`、`DRIVE_PWM = 255`、`OPEN_PASS_PWM = 265`、`REJOIN_HEADING_PWM_LIMIT = 85`、`HEADING_GAIN = 7`）。
-   - **吸收队友 `9af7c2a` 核心改进**：统一移除旧版 `PA6`/`R03`/`CH1_IS_LEFT=0` 引脚代码；[line_follow.c](./小车最新版_R08-FT/src/line_follow.c) 引入 `line_mask_split()` + `nearby_run()`；[obstacle_avoidance.c](./小车最新版_R08-FT/src/obstacle_avoidance.c) 引入 `TEXT_BLANK_MS = 45 ms` 消隐、斜切横线 `BAND_MIN_MM = 12`..`BAND_MAX_MM = 36`、居中稳态 `centered_long_enough()` 与 `AVOID_VERIFY` 滚动 30 mm 校验+`resume_search()` 回退（取代原先的 `AMBIGUOUS_REJOIN_FRAMES` 与 `retry_rejoin_from_align()`），并同步将 `VERIFY_PWM` 由 `180` 调至 `220` 以防实车垫上校验段拖滞。
+   - **保留我方全部实车优化**：[control.c](小车最新版_R08-FT/src/control.c) 的 `PROBE_PWM_PERCENT = 25`、`FINISH_ARM_AFTER_MS = 10000`、`FINISH_POST_AVOID_MS = 2500`、`FINISH_CONFIRM_MS = 10`、`finish_bar_seen()`（`>= 7/8` 路黑）；[obstacle_avoidance.c](小车最新版_R08-FT/src/obstacle_avoidance.c) 的侧向近障记忆（`SIDE_NEAR_MEM_MM = 240` / `SIDE_MEMORY_MS = 450` / `SCAN_SIDE_SKIP_MM = 220`）、`SCAN_MIN_FRONT_MM = 115` 与实车提速档位（`REJOIN_PWM = 235`、`ALIGN_ADVANCE_PWM = 220`、`SHIFT_OUT_PWM = 230`、`DRIVE_PWM = 255`、`OPEN_PASS_PWM = 265`、`REJOIN_HEADING_PWM_LIMIT = 85`、`HEADING_GAIN = 7`）。
+   - **吸收队友 `9af7c2a` 核心改进**：统一移除旧版 `PA6`/`R03`/`CH1_IS_LEFT=0` 引脚代码；[line_follow.c](小车最新版_R08-FT/src/line_follow.c) 引入 `line_mask_split()` + `nearby_run()`；[obstacle_avoidance.c](小车最新版_R08-FT/src/obstacle_avoidance.c) 引入 `TEXT_BLANK_MS = 45 ms` 消隐、斜切横线 `BAND_MIN_MM = 12`..`BAND_MAX_MM = 36`、居中稳态 `centered_long_enough()` 与 `AVOID_VERIFY` 滚动 30 mm 校验+`resume_search()` 回退（取代原先的 `AMBIGUOUS_REJOIN_FRAMES` 与 `retry_rejoin_from_align()`），并同步将 `VERIFY_PWM` 由 `180` 调至 `220` 以防实车垫上校验段拖滞。
    - **完整验证通过**：
      - `sh tests/run.sh --arm`：pinout guards、全部 8 项单测（`auto`、`integrated`、`line_follow`、`obstacle_avoidance`、`rejoin`、`vision_uart`、`pwm`、`pin_check`）以及两种 Cortex-M3 clang 目标编译全部 `PASS`。
-     - `python3 build_r08.py --toolchain .../tools/bin`：0 警告编译生成新版 [line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex](./小车最新版_R08-FT/build/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex)（`59K`）。
+     - `python3 build_r08.py --toolchain .../tools/bin`：0 警告编译生成新版 [line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex](小车最新版_R08-FT/build/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex)（`59K`）。
 2. **合并版新固件已完成烧录并运行验证通过**：
    - 使用 `/opt/homebrew/bin/stm32flash` 通过 `/dev/cu.wchusbserial1140` 写入 `21324` 字节，`0x08000000`–`0x0800534c` **100.00% 校验通过**，并从 `0x08000000` 启动。
    - 串口 `115200 8N1` 只读监听 2 秒，确认持续输出：`WAIT ALL_BLACK G=00111110 ST=AMBIG`、`AVOID=FOLLOW FAULT=- L=NO_ECHO F=NO_ECHO R=NO_ECHO ENC=0,0`、`VIS=TIMEOUT(rx=0,bad=0)`。
@@ -845,43 +797,32 @@ STM32 始终负责电机输出和最终制动。RDK X5 全程观察、估计车�
    - 在开发板端创建并启用 `vision-assist.service`（`systemd`，`enabled`），以 `sunrise`（附加 `dialout video` 组）运行 `vision_pipeline.py --device 0 --serial /dev/ttyS1 --preview-port 8080 --print-stm32`，监听 `0.0.0.0:8080` 并追加输出到 `~/vision_assist/live.log`；实测已接收 STM32 遥测（`WAIT ALL_BLACK`、`AVOID=FOLLOW`、`VIS=TIMEOUT`）。
    - 已在浏览器中打开 `http://172.20.10.2:8080/` 实时联调看板并核验页面正常显示与刷新。
 4. **已完成两轮实车问题的代码修复、全套测试、重编译与烧录验证（未 commit/未 push）**：
-   - **防止无障碍误避障出线**（[obstacle_avoidance.c](./小车最新版_R08-FT/src/obstacle_avoidance.c)）：`check_obstacle()` 在中值三向均通畅（`front_now > 275 && left >= 250 && right >= 250`）时不进 `AVOID_SCAN`；`scan_in_place()` 回正后若 5 扇区全通畅且无近期近障记忆，直接退回 `AVOID_FOLLOW` 取消避障。
-   - **修正 `SCAN` 侧向超声几何防止同侧避障**（[obstacle_avoidance.c](./小车最新版_R08-FT/src/obstacle_avoidance.c)）：`-48°` 左扫时不再把 `-78°` 左后杂波写入 `scan_left_side_mm`，改用此时指向 `-18°` 的右超声增强 `scan_left_front_mm`；`+48°` 右扫同理，避免扫漏柱子或侧后方干扰选错边。
-   - **修复 `AVOID_VERIFY` 惯性秒退与弱纠偏**（[obstacle_avoidance.c](./小车最新版_R08-FT/src/obstacle_avoidance.c)）：新增 `VERIFY_SETTLE_MS = 45 ms` 刹车静置期后再锁定起点里程，并允许单拍 `1 mm` 微抖；同时将校验期纠偏改为对称加减（`error_mm * 4.0f`，限幅 `±100`）。
-   - **测试与编译结果**：`sh tests/run.sh --arm` 全部 8 项单测（含新增 3 项针对性回归用例）+ pinout guards + 双配置 Cortex-M3 编译全部 `PASS`；`python3 build_r08.py --toolchain .../tools/bin` 0 警告编译生成新版 [line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex](./小车最新版_R08-FT/build/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex)（`59K`）。
+   - **防止无障碍误避障出线**（[obstacle_avoidance.c](小车最新版_R08-FT/src/obstacle_avoidance.c)）：`check_obstacle()` 在中值三向均通畅（`front_now > 275 && left >= 250 && right >= 250`）时不进 `AVOID_SCAN`；`scan_in_place()` 回正后若 5 扇区全通畅且无近期近障记忆，直接退回 `AVOID_FOLLOW` 取消避障。
+   - **修正 `SCAN` 侧向超声几何防止同侧避障**（[obstacle_avoidance.c](小车最新版_R08-FT/src/obstacle_avoidance.c)）：`-48°` 左扫时不再把 `-78°` 左后杂波写入 `scan_left_side_mm`，改用此时指向 `-18°` 的右超声增强 `scan_left_front_mm`；`+48°` 右扫同理，避免扫漏柱子或侧后方干扰选错边。
+   - **修复 `AVOID_VERIFY` 惯性秒退与弱纠偏**（[obstacle_avoidance.c](小车最新版_R08-FT/src/obstacle_avoidance.c)）：新增 `VERIFY_SETTLE_MS = 45 ms` 刹车静置期后再锁定起点里程，并允许单拍 `1 mm` 微抖；同时将校验期纠偏改为对称加减（`error_mm * 4.0f`，限幅 `±100`）。
+   - **测试与编译结果**：`sh tests/run.sh --arm` 全部 8 项单测（含新增 3 项针对性回归用例）+ pinout guards + 双配置 Cortex-M3 编译全部 `PASS`；`python3 build_r08.py --toolchain .../tools/bin` 0 警告编译生成新版 [line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex](小车最新版_R08-FT/build/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex)（`59K`）。
    - **烧录与串口启动验证**：通过 `/dev/cu.wchusbserial1130` 使用 `/opt/homebrew/bin/stm32flash` 写入 `21488` 字节（`0x08000000`–`0x080053f0` **100.00% 校验通过**）并从 `0x08000000` 启动；串口 `115200 8N1` 只读监听 2 秒确认持续输出 `WAIT ALL_BLACK G=00011110 ST=TRK`、`AVOID=FOLLOW FAULT=- L=NO_ECHO F=NO_ECHO R=NO_ECHO ENC=-14,13`、`VIS=TIMEOUT(rx=0,bad=0)`。
 5. **已分析最新两轮上赛道日志（`153010..153179` 撞后避障+`ALIGN` 摆头停机，以及 `154263..155050` 第 1 障成功通过、左弯侧回波触发与 `60 ms` 反转滑行秒退）并完成针对性修复与重编译（该加速版随后已被第 6 项稳定版替代）**：
-   - **提速超声波轮询防撞后才避**：[pa6_sonar.c](./小车最新版_R08-FT/src/pa6_sonar.c) 将 `SLOT_US` 由 `40000` 降至 `22000`、`ECHO_TIMEOUT_US` 由 `37500` 降至 `16000`、`MAX_RANGE_MM` 设为 `2500`，使正前采样周期由 `80 ms -> 44 ms`、左右侧向由 `160 ms -> 88 ms`。
-   - **升级 `AVOID_VERIFY` 自适应刹停静置与 `ALIGN` 锁线窗口**：[obstacle_avoidance.c](./小车最新版_R08-FT/src/obstacle_avoidance.c) 在 `travel_twice == 0` 阶段允许 `45..100 ms` 自适应等待倒转轮真正停稳（消除 `t=27340..27390` `-245` 反转惯性滑行 `-18 mm` 在 50 ms 时触发 `dl < 0` 秒退）；`ALIGN_TURN_PWM` 由 `245 -> 230`、`ALIGN_CURVE_LOCK_YAW_MM` 由 `2200 -> 2500`（`~143°`，消除 `126°..137°` 弯道锁线死区）。
+   - **提速超声波轮询防撞后才避**：[pa6_sonar.c](小车最新版_R08-FT/src/pa6_sonar.c) 将 `SLOT_US` 由 `40000` 降至 `22000`、`ECHO_TIMEOUT_US` 由 `37500` 降至 `16000`、`MAX_RANGE_MM` 设为 `2500`，使正前采样周期由 `80 ms -> 44 ms`、左右侧向由 `160 ms -> 88 ms`。
+   - **升级 `AVOID_VERIFY` 自适应刹停静置与 `ALIGN` 锁线窗口**：[obstacle_avoidance.c](小车最新版_R08-FT/src/obstacle_avoidance.c) 在 `travel_twice == 0` 阶段允许 `45..100 ms` 自适应等待倒转轮真正停稳（消除 `t=27340..27390` `-245` 反转惯性滑行 `-18 mm` 在 50 ms 时触发 `dl < 0` 秒退）；`ALIGN_TURN_PWM` 由 `245 -> 230`、`ALIGN_CURVE_LOCK_YAW_MM` 由 `2200 -> 2500`（`~143°`，消除 `126°..137°` 弯道锁线死区）。
    - **测试与编译**：`sh tests/run.sh --arm` 全部 8 项单测（含新增 `test_verify_waits_for_65ms_reverse_inertia_settle`）+ pinout guards + 双配置 Cortex-M3 编译全部 `PASS`；`python3 build_r08.py --toolchain .../tools/bin` 0 警告生成新版 `.hex`（`59K`）。
    - **烧录与串口启动验证**：通过 `/dev/cu.wchusbserial1130` 使用 `/opt/homebrew/bin/stm32flash` 写入 `21480` 字节（`0x08000000`–`0x080053e8` **100.00% 校验通过**）并从 `0x08000000` 启动；串口 `115200 8N1` 只读监听 2 秒确认持续输出 `WAIT ALL_BLACK G=00111110 ST=AMBIG`、`AVOID=FOLLOW FAULT=- L=NO_ECHO F=NO_ECHO R=NO_ECHO ENC=0,0`、`VIS=TIMEOUT(rx=0,bad=0)`。
 6. **已定位「轮子一卡一卡」根因并立即恢复稳定超声时序（上轮记录已烧录）**：
-   - **日志实证**：`live.log` `168849..168889` 在跑车过程中连续 7 次出现 `F=NO_ECHO`（`PA6_SONAR_FAULT`），`168493..168502` 亦有同样现象。原因是上一版把 [pa6_sonar.c](./小车最新版_R08-FT/src/pa6_sonar.c) 的 `SLOT_US` 压到 `22000`（前向超声每 `44 ms` 重触发一次），低于 HC-SR04 硬件无回波保持/复位周期（`~38–50 ms`），导致频繁报 `F=NO_ECHO`，进而触发 `ranges_ready() == false` 整车急刹卡顿，并顺带在 `AVOID_VERIFY` 期间触发 `interrupted` 误回退 `PASS`。
-   - **修复与验证**：已将 [pa6_sonar.c](./小车最新版_R08-FT/src/pa6_sonar.c) 完整恢复为经验证的原版稳定时序（`SLOT_US = 40000`、`ECHO_TIMEOUT_US = 37500`、`MAX_RANGE_MM = 4000`），保留 `obstacle_avoidance.c` 中的自适应 `AVOID_VERIFY` 刹停静置、`ALIGN_TURN_PWM = 230`、`ALIGN_CURVE_LOCK_YAW_MM = 143°` 等修复；`sh tests/run.sh --arm` 全部 8 项单测与 Cortex-M3 编译 `PASS`，`python3 build_r08.py --toolchain .../tools/bin` 0 警告生成新版 `.hex`（`59K`）。
+   - **日志实证**：`live.log` `168849..168889` 在跑车过程中连续 7 次出现 `F=NO_ECHO`（`PA6_SONAR_FAULT`），`168493..168502` 亦有同样现象。原因是上一版把 [pa6_sonar.c](小车最新版_R08-FT/src/pa6_sonar.c) 的 `SLOT_US` 压到 `22000`（前向超声每 `44 ms` 重触发一次），低于 HC-SR04 硬件无回波保持/复位周期（`~38–50 ms`），导致频繁报 `F=NO_ECHO`，进而触发 `ranges_ready() == false` 整车急刹卡顿，并顺带在 `AVOID_VERIFY` 期间触发 `interrupted` 误回退 `PASS`。
+   - **修复与验证**：已将 [pa6_sonar.c](小车最新版_R08-FT/src/pa6_sonar.c) 完整恢复为经验证的原版稳定时序（`SLOT_US = 40000`、`ECHO_TIMEOUT_US = 37500`、`MAX_RANGE_MM = 4000`），保留 `obstacle_avoidance.c` 中的自适应 `AVOID_VERIFY` 刹停静置、`ALIGN_TURN_PWM = 230`、`ALIGN_CURVE_LOCK_YAW_MM = 143°` 等修复；`sh tests/run.sh --arm` 全部 8 项单测与 Cortex-M3 编译 `PASS`，`python3 build_r08.py --toolchain .../tools/bin` 0 警告生成新版 `.hex`（`59K`）。
    - **烧录与串口启动验证**：通过 `/dev/cu.wchusbserial1130` 使用 `/opt/homebrew/bin/stm32flash` 写入 `21480` 字节（`0x08000000`–`0x080053e8` **100.00% 校验通过**）并从 `0x08000000` 启动；串口 `115200 8N1` 只读监听 2 秒确认持续输出 `WAIT ALL_BLACK G=00111110 ST=AMBIG`、`AVOID=FOLLOW FAULT=- L=NO_ECHO F=NO_ECHO R=NO_ECHO ENC=0,0`、`VIS=TIMEOUT(rx=0,bad=0)`。
 
 ---
 
 ## 三、当前未解决的问题 / 阻塞点
 
-1. **编码器/轮距未标定导致定位漂移（`213437` / `213554` / `211141` 实证）**：`ground-arc2.json` 未覆盖 `mm/count` 与 `track_mm`，默认参数下里程偏大约 `1.19–1.36x`、转向偏大，易在 `RESCUE` 时导致航向与位置失准。
-2. **掉头逆行未被捕获（`213554` 实证）**：`./小车最新版_R08-FT/rdk/navigation.py` 中 `_match_gray()` 在大角偏差下直接 `relock` 强行掰回正向，且 `_advance_route()` 写死 `station` 单调递增，导致逆行被误算为推进至终点 `route_end=True`。
-3. **方案 A（`c1e2df7`）试验松绑后的保护边界与既有单测滞后**：RDK 端已暂时禁用 `BORDER`、`REAR`、`SWEEP_BLOCKED`、`PROBE_LIMIT`、`LOST` 软锁且双端预算放宽至 `30 s / 3000 mm / 2400 mm`（单段原地转 `~120°`），现依赖三路前向实时超声与 `<= 95 mm` 急停兜底；同时 `./小车最新版_R08-FT/tests/test_integrated.c`、`test_obstacle_avoidance.c`、`test_rejoin.c`、`test_navigation.py` 与 `./小车最新版_R08-FT/rdk/ATLAS.md` 尚未同步 `c1e2df7` 新参数（本轮平滑寻迹未改动这些既有旧断言）。
-4. **进阶版避障提速已在 `live` 下跑通 `28.96 s`，且今日改动已全部推送 `origin/astra`（截至 `2026-12-15 02:02`）**：
-   - 今日 3 轮代码提交（`23e405a`、`ee2b764`、`25deb2b`）与 `./SESSION_CONTEXT.md` 已同步推至远端 `origin/astra`；实车当前运行 `25deb2b` 编译出的 `380` 上限固件（SHA-256 `f352287b...`）。
-   - 当前核心待收口问题：实跑证实在 `REJOIN_PWM = 255` + `REJOIN_HEADING_PWM_LIMIT = 95` 下回线惯性偏大（`010425 / 014431 / 014606 / 014708`），待用户决策是否将 `REJOIN` 回调至 `225–230`（及是否微收 `PASS`）后再统一下一轮改码编译；同时 `014431` 的 `RESCUE` 漂移仍对应项 1 未标定问题。
+- STM32 已烧录 MAP3.1 并回读通过，RDK 已配套更新至 MAP3.1，辅助模式，待机。 尚未验证带载转角、后方包络、定位误差及整圈效果。
 
 ## 四、下一步待办与物理核验项
 
-1. **待用户确认避障回线调优方案（在保留 `28.96 s` 甜点的前提下稳住回线）**：
-   - **推荐微调**：保留 `SHIFT_OUT (260)`，仅将 `REJOIN_PWM` 从 `255` 下调回 **`225 ~ 230`**、`REJOIN_HEADING_PWM_LIMIT` 降回 **`80 ~ 85`**（可选把 `DRIVE_PWM / OPEN_PASS_PWM` 微收至 `275 / 285` 或先保持 `285 / 295` 仅降 `REJOIN`）；实跑固定使用 **`live`** 模式避免 `SCAN` 与禁救援超时。
-   - **可选回退基准**：本地 `./小车最新版_R08-FT/build/smooth-track-candidate/`（对应提交 `ee2b764`，`32.05 s`）仍原样保留。
-2. **定位漂移与逆行问题决策（等用户确认方向后再统一改代码）**：
-   - **软件标定与逆行防护**：配合采集 4 组实测样本（① `1000 mm` 直线标定 `mm/count`；② 垫面原地左右各转 `360°` 标定 `track_pivot_mm`；③ 撤障跑 1 整圈拟合 `track_drive_mm` 与底图缩放；④ 采集红点地标帧校准纵向归零），并补充逆行检测 / 双方向弯道匹配。
-   - **硬件可选方案**：评估是否加装陀螺仪 / IMU 从源头稳住航向与掉头判定。
-3. **测试与文档对齐（随下轮统一修改处理）**：同步更新 `./小车最新版_R08-FT/tests/test_integrated.c`、`test_obstacle_avoidance.c`、`test_rejoin.c`、`test_navigation.py` 及 `./小车最新版_R08-FT/rdk/ATLAS.md` 以匹配当前方案 A 参数（或定案后的新参数）。
-4. **上车前物理核验**：保持电机断电、车轮架空、灰度离开全黑区域（全黑连续 5 秒会自动发车）；确认已拔掉 USB 下载线并恢复 JP1 与正常供电后，核实三路超声、灰度、编码器及 RDK 看板状态。多轮跑车期间出现新症状先只读汇总，未经明确确认不改代码、不烧录、不推送。
-5. 以下为历史资料，早期 MAP3.1 / 旧五级救援部署待办已作废，仅作留档参考。
+1. 保持电机断电，车轮架空，灰度离开全黑，拔掉 USB 下载线后恢复 JP1 和正常供电。先核实三路超声、灰度、编码器和车尾净空。连续全黑 5 秒会发车。无需再次烧录。
+2. 以 联调/2026-12-14/MAP3.1/验收说明.md 为准。先观察，再空场测试辅助的断通信制动、近障复测、13% 至 19% 起转、分段转角、灰度优先和验线重试。测有无相机，固定摆位和电量复跑三趟，核实第四障、四障与少障终点，记录同趟侧拍、遥测、录像和交还后至少 0.8 秒。新症状先汇总。
+3. 以下为历史资料，旧五级救援与早期部署待办已失效。
 
 - **历史核验参考（以下为更早轮次留存记录）**：
   1. 刷新实时看板 `http://172.20.10.2:8080/`，确认当前启动为 `观察模式`、5 级门控栏与主要拦截原因正常显示；保持动力关闭、车轮架空、灰度离开全黑区域后按 STM32 `RESET`，确认 `WAIT` 恢复、开关解锁。

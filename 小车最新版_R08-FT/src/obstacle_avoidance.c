@@ -134,6 +134,7 @@ enum {
     ALIGN_TIMEOUT_MS = 4000,
     ALIGN_FAST_LOCK_MM = 50,
     ALIGN_ADVANCE_MM = 76,
+    ALIGN_ENTRY_LIMIT_MM = 130,
     LATE_ALIGN_LIMIT_MM = ALIGN_ADVANCE_MM + 20,
     LATE_ALIGN_LIMIT_MS = 1500,
     ALIGN_LOST_AFTER_MM = 12,
@@ -327,6 +328,8 @@ static AvoidanceCommand enter(ObstacleAvoidance *avoidance, AvoidancePhase phase
         avoidance->visual_bypass = 0;
     }
     if (phase == AVOID_RESCUE) {
+        avoidance->cross.active = avoidance->cross.advancing = false;
+        avoidance->cross.dark_samples = 0;
         avoidance->rescue_twice = avoidance->retries = 0;
         avoidance->rescue_start = now;
         avoidance->rescue_turn = avoidance->attempts = 0;
@@ -1233,6 +1236,8 @@ static AvoidanceCommand align_on_line(ObstacleAvoidance *avoidance, const LineFo
     avoidance->pose_right_mm = right_mm;
     if (line_mask_split(line->black_mask)) return resume_search(avoidance, now);
 
+    const int64_t lock_limit_mm =
+        avoidance->rejoin_travel_mm > CURVE_EXPAND_START_MM ? ALIGN_CURVE_LOCK_YAW_MM : ALIGN_LOCK_YAW_MM;
     if (avoidance->align_stage == 0u) {
         if (front_safe <= EMERGENCY_MM || outer_safe <= EMERGENCY_MM) {
             avoidance->align_stage = 1u;
@@ -1240,6 +1245,14 @@ static AvoidanceCommand align_on_line(ObstacleAvoidance *avoidance, const LineFo
             avoidance->centered_frames = 0u;
             return brake;
         }
+        /* A persistent near-edge contact can precede the axle reaching
+         * the stripe. Finish entry before the normal same-side pivot. */
+        if (avoidance->check.search == AVOID_REJOIN && !avoidance->check.broad &&
+            !avoidance->check.blanked && black_count && black_count <= 3 &&
+            line->status == LINE_FOLLOW_TRACKING &&
+            line->error_mm * (float)avoidance->side < -18.0f) {
+            if (avoidance->opposite_frames < 6) ++avoidance->opposite_frames;
+        } else avoidance->opposite_frames = 0;
         /* A diagonal crossing can stay two sensors wide. A central run still
          * present after 12 mm is stronger evidence than a lone outer hit. */
         if (black_count >= 4u ||
@@ -1249,8 +1262,24 @@ static AvoidanceCommand align_on_line(ObstacleAvoidance *avoidance, const LineFo
         }
         const bool forward = forward_twice_mm >= 2 * ALIGN_FAST_LOCK_MM &&
             measured_yaw >= -REJOIN_FORWARD_YAW_MM && measured_yaw <= REJOIN_FORWARD_YAW_MM;
-        if (centered_long_enough(avoidance, line, now, forward))
+        const bool heading_ok = measured_yaw >= -lock_limit_mm && measured_yaw <= lock_limit_mm;
+        if (avoidance->opposite_frames >= 6 && forward_twice_mm >= 2 * ALIGN_FAST_LOCK_MM &&
+            heading_ok && -avoidance->side * avoidance->align_start_yaw_mm <= 260)
+            avoidance->completing_entry = true;
+        if (centered_long_enough(avoidance, line, now,
+                                 forward || (avoidance->completing_entry && heading_ok)))
             return begin_verify(avoidance, line, now, left_mm, right_mm);
+        if (avoidance->completing_entry) {
+            if (avoidance->centered_frames) return brake;
+            if (!black_count || black_count > 3 || !heading_ok ||
+                line->status != LINE_FOLLOW_TRACKING ||
+                forward_twice_mm >= 2 * ALIGN_ENTRY_LIMIT_MM)
+                return resume_search(avoidance, now);
+            if (line->error_mm * (float)avoidance->side < 0.0f)
+                return hold_heading(CONTACT_PWM, avoidance->align_start_yaw_mm - measured_yaw, 30);
+            /* The stripe has passed the center. Use the original sweep. */
+            avoidance->completing_entry = false;
+        }
         /* A grazing stroke on one edge cannot justify a full blind advance.
          * A broad crossing needs the axle near the stripe before the pivot. */
         if (!avoidance->check.broad && !black_count && forward_twice_mm >= 2 * ALIGN_LOST_AFTER_MM)
@@ -1277,8 +1306,6 @@ static AvoidanceCommand align_on_line(ObstacleAvoidance *avoidance, const LineFo
         return hold_heading(steep ? 155 : ALIGN_ADVANCE_PWM, avoidance->align_start_yaw_mm - measured_yaw, REJOIN_HEADING_PWM_LIMIT);
     }
 
-    const int64_t lock_limit_mm =
-        avoidance->rejoin_travel_mm > CURVE_EXPAND_START_MM ? ALIGN_CURVE_LOCK_YAW_MM : ALIGN_LOCK_YAW_MM;
     if (centered_long_enough(avoidance, line, now,
                              measured_yaw >= -lock_limit_mm && measured_yaw <= lock_limit_mm))
         return begin_verify(avoidance, line, now, left_mm, right_mm);
@@ -1480,6 +1507,33 @@ static AvoidanceCommand rescue_step(ObstacleAvoidance *a, const LineFollowResult
         if (line->black_mask && !narrow_stripe(line)) return brake;
         return (AvoidanceCommand){ .action = AVOID_REQUEST_VISION };
     }
+    /* Keep the normal gray handoff for narrow hits. Crossing a stripe
+     * sideways can cover the entire bar, then go white during rotation. */
+    if (!verifying && a->cross.active) {
+        if (!a->cross.enabled || a->check.blanked || narrow_stripe(line) ||
+            now-a->cross.start_ms >= 3200u ||
+            a->rescue_turn-a->cross.start_turn >= 310) {
+            a->cross.active = false;
+            a->cross.advancing = false;
+            a->centered_frames = a->contact_frames = 0;
+            return brake; /* invalidate the last pivot pair */
+        }
+        return (AvoidanceCommand){ .action = AVOID_REQUEST_VISION };
+    }
+    if (!verifying && a->cross.enabled && a->cross.advancing && now-a->cross.last_drive_ms <= 350u &&
+        line->black_mask == 0xff && !a->check.blanked) {
+        a->centered_frames = a->contact_frames = 0;
+        if (++a->cross.dark_samples >= 17) { /* 80 ms between first and last */
+            a->cross.active = true;
+            a->cross.advancing = false;
+            a->cross.direction = 0;
+            a->cross.start_ms = now;
+            a->cross.start_turn = a->rescue_turn;
+        }
+        return brake;
+    }
+    a->cross.dark_samples = 0;
+    if (verifying || narrow_stripe(line) || a->check.blanked) a->cross.advancing = false;
     if ((verifying || line->black_mask) && !rescue_permitted(a, 0, false)) {
         a->centered_frames = a->contact_frames = 0;
         if (verifying) return reject_verify(a, now, "RANGE");
@@ -1711,6 +1765,8 @@ static AvoidanceCommand traverse(ObstacleAvoidance *avoidance, const LineFollowR
                 avoidance->rejoin_travel_mm =
                     rejoin_mm > UINT16_MAX ? UINT16_MAX : (uint16_t)rejoin_mm;
                 avoidance->align_stage = 0u;
+                avoidance->opposite_frames = 0;
+                avoidance->completing_entry = false;
                 avoidance->align_saw_center = false;
                 avoidance->align_start_yaw_mm = measured_yaw;
                 avoidance->centered_frames = avoidance->contact_frames = 0u;
@@ -1858,6 +1914,10 @@ AvoidanceCommand obstacle_avoidance_step(ObstacleAvoidance *avoidance, uint32_t 
     }
     const bool interrupted = avoidance->missing || sample_gap > SAMPLE_GAP_MS;
     avoidance->missing = false;
+    if (interrupted) {
+        avoidance->cross.dark_samples = 0;
+        avoidance->cross.active = avoidance->cross.advancing = false;
+    }
     if (interrupted && avoidance->phase == AVOID_VERIFY)
         return reject_verify(avoidance, now, "INTERRUPT");
 

@@ -5,7 +5,7 @@ import argparse
 from pathlib import Path
 from collections import Counter
 from replay_map3 import packet
-from navigation import Navigator, Nav, COURSE, LINE
+from navigation import Navigator, Nav, COURSE, LINE, ALLOW_REALIGN
 from uart_proto import VisionDecision
 
 
@@ -97,7 +97,11 @@ def replay(file,calibration,out):
         assert math.dist(pair[0][:2],pair[1][:2])<60
         assert abs((pair[1][2]-pair[0][2]+180)%360-180)<20
         assert any(p['direction']=='REVERSE' for p in points if 262<=p['i']<=280)
-        assert summary['first_pair_ms'] and nav.progress<500
+        assert nav.progress<500
+        if ALLOW_REALIGN:
+            assert summary['first_pair_ms']
+        else:
+            assert not summary['request_nav']
     if '213437-' in file.name:
         assert not any(p['proposal'] in ('MAP','MAP_TURN') for p in points if 165<=p['i']<=211)
     if any(k in file.name for k in ('211141-','195010-','194605-')):

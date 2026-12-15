@@ -594,6 +594,8 @@ static bool line_ready_to_track(uint32_t now, bool valid_line, uint8_t limit)
         if (vision.mode == VIS_STEER || vision.reason == GUIDE_WAIT) {
             avoidance.phase = AVOID_RESCUE;
             avoidance.phase_ms = wait_since_ms;
+            avoidance.cross.active = avoidance.cross.advancing = false;
+            avoidance.cross.dark_samples = 0;
             avoidance.ordinary_search = true;
             avoidance.extended_search = true;
             avoidance.rescue_twice = avoidance.retries = 0;
@@ -831,6 +833,10 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
         avoidance.pose_left_mm = left_mm;
         avoidance.pose_right_mm = right_mm;
     }
+    /* Keep the finish approach and ordinary gray tracking out of this lease. */
+    avoidance.cross.enabled = avoidance.phase == AVOID_RESCUE && avoidance.extended_search &&
+        !avoidance.realigning && !long_approach && completed_bypasses < COURSE_BYPASSES &&
+        !finish_pending && left_start_bar;
     const AvoidancePhase previous_phase = avoidance.phase;
     if (previous_phase == AVOID_CHECK || previous_phase == AVOID_SCAN) read_side(now);
     AvoidanceCommand command = obstacle_avoidance_step(&avoidance, now, left_mm, right_mm, &line);
@@ -842,7 +848,21 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
         (previous_phase == AVOID_VERIFY && avoidance.check.search == AVOID_RESCUE))
         search.turned = avoidance.rescue_turn;
     if (command.action == AVOID_REQUEST_VISION) {
-        request_vision(now, avoidance.realigning ? 18u : REJOIN_RESCUE_PERCENT);
+        request_vision(now, avoidance.cross.active ? 16u :
+                       avoidance.realigning ? 18u : REJOIN_RESCUE_PERCENT);
+        if (avoidance.cross.active) {
+            /* Fresh, same-direction pivots only. No drive, even on white.
+             * A confirmed wait on white releases the lease under brake. */
+            if (vision.reason == GUIDE_WAIT && !line.black_mask) {
+                avoidance.cross.active = avoidance.cross.advancing = false;
+                pause_search(now, GUIDE_SETTLE);
+            } else if (vision.mode == VIS_STEER) {
+                const int8_t dir = vision.angle > 0 ? 1 : -1;
+                if (!vision.pivot || (avoidance.cross.direction && dir != avoidance.cross.direction))
+                    pause_search(now, GUIDE_INVALID);
+                else avoidance.cross.direction = dir;
+            }
+        }
         if (avoidance.realigning && vision.mode == VIS_STEER && !vision.pivot) {
             pause_search(now, GUIDE_INVALID);
         }
@@ -853,6 +873,11 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
             avoidance.phase = AVOID_STOPPED;
             stop(AVOIDANCE_ERROR);
             return false;
+        }
+        if (avoidance.phase == AVOID_RESCUE && !avoidance.cross.active &&
+            !avoidance.realigning && vision.mode == VIS_STEER && !line.black_mask) {
+            avoidance.cross.advancing = !vision.pivot;
+            if (!vision.pivot) avoidance.cross.last_drive_ms = now;
         }
         command = (AvoidanceCommand){
             .action = vision.mode == VIS_STEER ? AVOID_DRIVE : AVOID_BRAKE,

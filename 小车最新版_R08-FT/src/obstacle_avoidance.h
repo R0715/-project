@@ -70,6 +70,14 @@ typedef struct {
 } RejoinCheck;
 
 typedef struct {
+    /* One bounded pivot per continuous full-black contact in MAP rescue. */
+    struct {
+        bool enabled, advancing, active;
+        uint8_t dark_samples;
+        int8_t direction;
+        uint32_t start_ms, last_drive_ms;
+        uint16_t start_turn;
+    } cross;
     RejoinCheck check;
     AvoidanceRange ranges[3]; /* Left, front, right. */
     AvoidancePhase phase;
@@ -114,6 +122,8 @@ typedef struct {
     bool approach_seen;
     int8_t scan_line_hint; /* -1 = left line seen, +1 = right line seen, 0 = none. */
     uint8_t align_stage;
+    uint8_t opposite_frames;
+    bool completing_entry;
     uint8_t dark_floor_retries;
     uint8_t white_frames;
     uint8_t centered_frames;
