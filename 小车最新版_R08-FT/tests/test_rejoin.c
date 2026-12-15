@@ -762,7 +762,7 @@ static void test_pin_speed(void)
         assert(cmd.left_pwm+cmd.right_pwm==2*(pin==1 ? 235 : 255));
         r.a.speed_word=1u<<30; /* A lower user setting wins over the pin cap. */
         cmd=tick(&r,0,1);
-        assert(cmd.left_pwm+cmd.right_pwm==450);
+        assert(cmd.left_pwm+cmd.right_pwm==430);
     }
 }
 

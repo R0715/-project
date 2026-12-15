@@ -10,7 +10,7 @@
 #endif
 
 #ifndef MOTOR_PWM_LIMIT
-#define MOTOR_PWM_LIMIT 380
+#define MOTOR_PWM_LIMIT 480
 #endif
 
 #ifndef MOTOR_BRAKE_ON_STOP

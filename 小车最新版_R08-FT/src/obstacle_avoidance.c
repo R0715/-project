@@ -93,7 +93,7 @@ enum {
     HEADING_PWM_LIMIT = 95,
     REJOIN_HEADING_PWM_LIMIT = 95,
     HEADING_GAIN = 8,
-    AVOID_PWM_MAX = 380,
+    AVOID_PWM_MAX = 480,
 
     /* V18 dimensions & progressive curve-safe dynamic arc-orbit parameters. */
     WHEEL_TRACK_MM = 147,
@@ -385,14 +385,28 @@ static int16_t clamp_pwm(int32_t value)
 
 static AvoidanceCommand hold_heading(int16_t pwm, int64_t error_mm, int16_t correction_limit)
 {
-    int64_t correction = HEADING_GAIN * error_mm;
-    if (correction > correction_limit) {
-        correction = correction_limit;
-    } else if (correction < -correction_limit) {
-        correction = -correction_limit;
+    int32_t eff_limit = correction_limit;
+    if (pwm > 295 && eff_limit > 0) {
+        eff_limit = (eff_limit * (int32_t)pwm + 147) / 295;
+        if (eff_limit > 145) eff_limit = 145;
     }
-    return drive(clamp_pwm((int32_t)pwm + (int32_t)correction),
-                 clamp_pwm((int32_t)pwm - (int32_t)correction));
+    int64_t correction = HEADING_GAIN * error_mm;
+    if (correction > eff_limit) {
+        correction = eff_limit;
+    } else if (correction < -eff_limit) {
+        correction = -eff_limit;
+    }
+    int32_t left = (int32_t)pwm + (int32_t)correction;
+    int32_t right = (int32_t)pwm - (int32_t)correction;
+    if (left >= 0 && right >= 0) {
+        const int32_t peak = left > right ? left : right;
+        if (peak > AVOID_PWM_MAX) {
+            /* Scale both wheels proportionally so outer saturation preserves the arc radius. */
+            left = left * AVOID_PWM_MAX / peak;
+            right = right * AVOID_PWM_MAX / peak;
+        }
+    }
+    return drive(clamp_pwm(left), clamp_pwm(right));
 }
 
 static int32_t initial_out_yaw_mm(uint16_t front_mm, uint16_t inner_mm)
@@ -477,11 +491,11 @@ static AvoidanceCommand enter_scan(ObstacleAvoidance *avoidance, uint32_t now,
  * Retain the baseline for pins without evidence of a trajectory mismatch. */
 typedef struct { uint16_t pass_radius, rejoin_radius; int16_t pass_cap, rejoin_cap; } PinPath;
 static const PinPath paths[] = {
-    {ORBIT_RADIUS_MM, REJOIN_ARC_RADIUS_MM, 345, 295},
+    {ORBIT_RADIUS_MM, REJOIN_ARC_RADIUS_MM, 415, 355},
     {250, 270, 275, 235}, /* Pin 1: gentler inward arc, slower crossing. */
-    {ORBIT_RADIUS_MM, REJOIN_ARC_RADIUS_MM, 345, 295},
-    {ORBIT_RADIUS_MM, REJOIN_ARC_RADIUS_MM, 345, 295},
-    {ORBIT_RADIUS_MM, REJOIN_ARC_RADIUS_MM, 345, 295}
+    {ORBIT_RADIUS_MM, REJOIN_ARC_RADIUS_MM, 415, 355},
+    {ORBIT_RADIUS_MM, REJOIN_ARC_RADIUS_MM, 415, 355},
+    {ORBIT_RADIUS_MM, REJOIN_ARC_RADIUS_MM, 415, 355}
 };
 
 static AvoidanceCommand enter_turn_out(ObstacleAvoidance *avoidance, int8_t side, uint16_t front_mm,

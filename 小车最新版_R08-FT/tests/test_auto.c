@@ -151,8 +151,8 @@ static void start_tracking(void)
 static void assert_corner(CornerDirection direction)
 {
     assert(run_state == DRIVING && corner.direction == direction);
-    assert(pwm_left == (direction == CORNER_LEFT ? 0 : 280));
-    assert(pwm_right == (direction == CORNER_RIGHT ? 0 : 280));
+    assert(pwm_left == (direction == CORNER_LEFT ? 0 : 320));
+    assert(pwm_right == (direction == CORNER_RIGHT ? 0 : 320));
 }
 
 static void test_wide_corner(void)

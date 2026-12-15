@@ -546,7 +546,7 @@ async function initSpeed(){
   }
   schema.fields.forEach(([key,label,min,max],i)=>{
     const row=document.createElement('label'), input=document.createElement('input')
-    Object.assign(input,{type:'range',id:'speed-'+key,min,max,step:10})
+    Object.assign(input,{type:'range',id:'speed-'+key,min,max,step:schema.step||20})
     input.oninput=()=>{speedDraft[i]=+input.value;speedMessage='';drawSpeed()}
     row.append(label,document.createElement('output'),input)
     $('speedFields').append(row)

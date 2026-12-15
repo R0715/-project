@@ -1,9 +1,37 @@
 # 会话上下文同步（SESSION_CONTEXT）
 
-- **最后更新时间**　2026-12-15 17:10（上海时间）
-- **当前执行 Agent**　Codex
+- **最后更新时间**　2026-12-15 20:26（上海时间）
+- **当前执行 Agent**　Gemini
 
-### 最新进度 · 狂暴模式（待实车验证）
+### 最新进度 · 调速范围拓宽、新增极速/狂飙两档与路径不变的外轮转弯提速（待编译烧录与同步 RDK）
+
+**代码与 Git 状态**　基于前序本地提交 `fbc9291`（`astra: 狂暴模式分障调优与 WebUI 独立调速面板（已双端部署烧录）`，25 文件，+1173/-170），本次继续在 `astra` 分支完成调速范围拓宽与路径不变的外轮转弯提速（14 个源码/测试文件 + `rdk/ATLAS.md` + 本文件共 16 文件）并一并提交。未改动 `小组仓库` 与 `小组仓库_视觉联调`，未暂存 `.DS_Store`、`build/` 及 `__pycache__/`。当前车上仍运行 `fbc9291` 版本，本轮改动尚未重新编译 `.hex`、未同步 RDK、未烧录 STM32。
+
+**当前车上已部署版本（`fbc9291`）**
+
+- **RDK（`sunrise@172.20.10.2:~/vision_assist/`）**：已热部署狂暴模式分障调优与旧版 3 档 WebUI 调速面板，`vision-assist.service` 为 `active`（`MainPID=12916`、`NRestarts=0`、`--mode live`），保留 `ground-arc2.json`。
+- **STM32**：已烧录 `小车最新版_R08-FT/build/speed-rage/line_follow_auto_r08_ft_ch1_left_corner_200hz_loss40ms_probe3000ms_wait3000ms_avoidance.hex`（`38028` 字节、`38` 页、`[0x08000000, 0x0800948c)`，SHA-256 `76b4086965768360b803a3fd450b4f29983c91d9102783c7ab95eb194db3e573`），启动回执 `SPEED1 457781394` 已核实。
+
+**本轮已完成改动（工程路径均相对 `小车最新版_R08-FT/`）**
+
+1. **拓宽调速范围并新增 2 档更高预设（5 档总计）**：
+   - `src/motor_stm32.h`、`build.py`、`tests/run.sh`、`src/obstacle_avoidance.c`：`MOTOR_PWM_LIMIT` 与 `AVOID_PWM_MAX` 统一从 `380` 提至 `480`（48%）。
+   - `src/speed_profile.h`、`rdk/speed_profile.py`、`rdk/mjpeg_server.py`、`rdk/map.js`、`rdk/dashboard.html`、`rdk/ATLAS.md`：`SPEED1` 编码步进 `10 → 20‰`（每项跨度 `140‰`，`low[] = {260,180,280,340,230,290,240,265,215,200}`），`/speed` 返回 `step=20`，前端滑块同步 `step=20`。新增 `极速`、`狂飙` 两档预设，5 档 `SPEED1` 参数字：
+     - `稳定`：`[280,200,320,340,250,310,260,285,255,220]` → `170168457`（`0x0a249089`）
+     - `进阶`：`[300,200,340,360,250,330,260,285,255,220]` → `170201802`（`0x0a2512ca`）
+     - `冲刺`：`[320,220,360,380,250,350,260,285,255,220]` → `170235155`（`0x0a259513`）
+     - `极速`：`[360,240,400,440,270,390,280,325,295,240]` → `342535069`（`0x146aab9d`）
+     - `狂飙`：`[400,260,420,480,290,430,300,365,315,260]` → `498057191`（`0x1dafbfe7`）
+2. **路径不变的外轮转弯提速**：
+   - `src/control.c`：`smooth_track_pwm` 按当前基准速度与 `稳定` 档参考弯速比值 `speed_scale` 同步缩放转向项，并在偏移 `> 12 mm` 时给双轮同乘最高 `+15%` 外轮弯道增速系数（保持 `v_in / v_out` 曲率比不变）；末障后弯道底速改为 `max(22, SPD_CURVE)`。急弯分支外轮取 `max(POST_OBS4_CORNER_LEFT_PERCENT, SPD_CORNER)`，内轮维持 `0`（枢轴转弯半径 $R = W/2 = 73.5\text{ mm}$ 不变）。
+   - `src/obstacle_avoidance.c`：2–4 号障路径上限 `{345,295} → {415,355}`（Pin 1 保持 `{275,235}`）；`hold_heading` 在 `pwm > 295` 时按比例放大 `eff_limit`（封顶 `145`），触及 `AVOID_PWM_MAX` 时等比例缩减双轮以保持绕障圆弧半径不变。
+3. **测试更新与离线验证**：
+   - 更新 `tests/test_auto.c`、`tests/test_integrated.c`、`tests/test_rejoin.c`、`tests/test_speed.py`（覆盖新 `SPEED1` 编码、`稳定` 急弯 `320`、`狂飙` 急弯 `420` 与曲率比不变性断言 `ratio_diff < 0.03f`）。
+   - `sh tests/run.sh --arm`（全部 9 组 C 单测 + 引脚守卫 + 双 Cortex-M3 `-Wconversion -Werror` 编译）、`speed_profile` 独立 Python 回归、`/opt/homebrew/bin/node --check rdk/map.js` 与 `git diff --check` 全部 PASS。本机默认 `/usr/bin/python3` 缺少 `cv2`/`numpy`，含 OpenCV 的 Python 测试未在本地重跑。
+
+**下一步待办**　因新旧 `SPEED1` 步长（`10 → 20`）编码不同，上车前须成对操作：① 用 CubeIDE GNU ARM 工具链执行 `python3 build_r08.py` 生成新 `.hex`；② 停车确认后同步 RDK 端 `speed_profile.py`、`mjpeg_server.py`、`map.js`、`dashboard.html`、`ATLAS.md`（若板端已有旧 `speed-profile.json`，注意校验回退或重置）；③ 经用户单独确认后烧录新 STM32 固件，再先用 `稳定` 档复测首障与弯道，逐档试跑 `进阶/冲刺/极速/狂飙`。
+
+### 前序进度（2026-12-15 17:10 Codex） · 狂暴模式（待实车验证）
 
 **代码与 Git 状态**　已核对远端基线 `c7d1499`。狂暴模式代码、测试与说明提交为 `d80e705`，本次按用户要求与交接文档一并推送至 `origin/astra`。未同步 RDK，未烧录或实跑。保留原有未跟踪 `小车最新版_R08-FT/build/`。上一轮双端上车记录见下方，未重新连接实车。
 

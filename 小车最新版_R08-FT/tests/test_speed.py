@@ -25,21 +25,25 @@ class SpeedTests(unittest.TestCase):
         self.path = Path(tmp.name)/'speed-profile.json'
 
     def test_words_and_bounds(self):
-        self.assertEqual([encode(v) for v in PRESETS.values()], [457781394,457815252,457849118])
-        self.assertEqual(encode([f[2] for f in FIELDS]),1 << 30)
+        self.assertEqual(list(PRESETS.keys()), ['稳定', '进阶', '冲刺', '极速', '狂飙'])
+        self.assertEqual(
+            [encode(v) for v in PRESETS.values()],
+            [170168457, 170201802, 170235155, 342535069, 498057191],
+        )
+        self.assertEqual(encode([f[2] for f in FIELDS]), 1 << 30)
         for i, (_, _, low, high) in enumerate(FIELDS):
-            for v in (low-10, high+10, low+1, True, float(low)):
+            for v in (low - 20, high + 20, low + 10, low + 1, True, float(low)):
                 values = PRESETS['稳定'].copy()
                 values[i] = v
                 with self.assertRaises(ValueError):
                     encode(values)
         with self.assertRaises(ValueError):
-            encode([330]+PRESETS['稳定'][1:])
+            encode([320] + PRESETS['稳定'][1:])
 
     def test_restart(self):
         s = SpeedProfile(self.path)
         custom = PRESETS['进阶'].copy()
-        custom[9] += 10
+        custom[9] += 20
         s.save(custom)
         self.assertEqual(SpeedProfile(self.path).values,custom)
         s.save(PRESETS['稳定'])
@@ -57,20 +61,20 @@ class SpeedTests(unittest.TestCase):
         sender.ser = io.BytesIO()
         for line in (BLACK, WAIT, WAIT, WAIT):
             n.on_report(sender,line)
-            n.on_report(sender,'SPEED1 457781394')
+            n.on_report(sender,'SPEED1 170168457')
         raw = sender.ser.getvalue()
         self.assertEqual(len(raw),24)
         self.assertEqual(raw[:8], raw[8:16])
-        self.assertEqual(raw[:7],bytes.fromhex('aa551b49b4f0d4'))
-        self.assertEqual(raw[7],0x1b^0x49^0xb4^0xf0^0xd4)
+        self.assertEqual(raw[:7],bytes.fromhex('aa550a2512f0ca'))
+        self.assertEqual(raw[7],0x0a^0x25^0x12^0xf0^0xca)
         self.assertFalse(n.speed.status(True)['confirmed'])
-        n.on_report(sender,'SPEED1 457815252')
+        n.on_report(sender,'SPEED1 170201802')
         self.assertTrue(n.speed.status(True)['confirmed'])
         n.receive('DRIVE T=400 PH=FOLLOW')
-        n.on_report(sender,'SPEED1 457781394')
+        n.on_report(sender,'SPEED1 170168457')
         n.receive(WAIT)
         n.estop_until = float('inf')
-        n.on_report(sender,'SPEED1 457781394')
+        n.on_report(sender,'SPEED1 170168457')
         self.assertEqual(sender.ser.getvalue(),raw)
 
     def test_http(self):
@@ -92,9 +96,12 @@ class SpeedTests(unittest.TestCase):
                 return e.code
         n.receive(WAIT)
         token = n.switch_status()['token']
-        values = PRESETS['冲刺']
+        values = PRESETS['狂飙']
         with urlopen(base+'/speed',timeout=2) as r:
-            self.assertEqual(json.load(r)['presets']['冲刺'],values)
+            body = json.load(r)
+            self.assertEqual(body['step'], 20)
+            self.assertEqual(body['presets']['极速'], PRESETS['极速'])
+            self.assertEqual(body['presets']['狂飙'], values)
         self.assertEqual(change(values,token,'http://other.invalid'),403)
         self.assertEqual(change([1],token),400)
         self.assertEqual(change(values,token),200)

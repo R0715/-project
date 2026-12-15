@@ -183,7 +183,7 @@ static void test_track_and_corner(void)
     start_tracking();
     set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | CH4_B);
     advance(SAMPLE_MS); /* CH1 to CH5: a wide left corner on the verified build. */
-    assert(corner.direction == CORNER_LEFT && pwm_left == 0 && pwm_right == 280);
+    assert(corner.direction == CORNER_LEFT && pwm_left == 0 && pwm_right == 320);
     center_line();
     advance(CORNER_CENTER_SAMPLES * SAMPLE_MS);
     assert(corner.direction == CORNER_NONE && pwm_left == 280 && pwm_right == 280);
@@ -397,7 +397,7 @@ static void test_camera_recovery(void)
     start_tracking();
     set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | CH4_B);
     advance(SAMPLE_MS);
-    assert(corner.direction == CORNER_LEFT && pwm_left == 0 && pwm_right == 280);
+    assert(corner.direction == CORNER_LEFT && pwm_left == 0 && pwm_right == 320);
     set_gray(0, 0);
     advance(LINE_LOSS_CONFIRM_MS + SAMPLE_MS);
     assert(recovery_phase == RECOVERY_PROBE && pwm_left == 0 && pwm_right == 250);
@@ -1069,28 +1069,67 @@ static void speed_frame(uint32_t word)
 
 static void test_speed(void)
 {
-    const uint32_t fast = 457815252u;
-    assert(SPEED_STABLE == 457781394u && speed_valid(fast) && speed_valid(457849118u));
+    const uint32_t adv = 170201802u;
+    const uint32_t sprint = 170235155u;
+    const uint32_t ultra = 342535069u;
+    const uint32_t max_preset = 498057191u;
+    assert(SPEED_STABLE == 170168457u && speed_valid(adv) && speed_valid(sprint));
+    assert(speed_valid(ultra) && speed_valid(max_preset));
     assert(speed_valid(1u<<30) && !speed_valid((1u<<30)+1u));
-    assert(!speed_valid(0) && !speed_valid(fast | (7u<<9)));
-    const int original[] = {280,200,280,340,250,310,260,285,255,220};
-    for (unsigned i=0;i<10;i++) assert(speed_pwm(SPEED_STABLE,i)==original[i]);
+    /* Invalid: base=400 (idx 7) with limit=340 (idx 0) violates base+30 <= limit. */
+    const uint32_t bad_base = (SPEED_STABLE & ~7u) | 7u;
+    assert(!speed_valid(0) && !speed_valid(bad_base));
+    const int stable[] = {280,200,320,340,250,310,260,285,255,220};
+    for (unsigned i=0;i<10;i++) assert(speed_pwm(SPEED_STABLE,i)==stable[i]);
+    const int top[] = {400,260,420,480,290,430,300,365,315,260};
+    for (unsigned i=0;i<10;i++) assert(speed_pwm(max_preset,i)==top[i]);
     start_tracking();
-    speed_frame(fast); speed_frame(fast);
+    speed_frame(adv); speed_frame(adv);
     assert(speed_word == SPEED_STABLE);
     stop(WAITING);
     all_black_line();
-    speed_frame(fast); speed_frame(fast);
+    speed_frame(adv); speed_frame(adv);
     assert(speed_word == SPEED_STABLE);
     center_line();
-    speed_frame(fast | (7u<<9)); speed_frame(fast | (7u<<9));
-    speed_frame(fast); advance(1500); speed_frame(fast);
+    speed_frame(bad_base); speed_frame(bad_base);
+    speed_frame(adv); advance(1500); speed_frame(adv);
     advance(495);
     assert(speed_word == SPEED_STABLE);
-    speed_frame(fast);
-    assert(Control_Status().speed_word == fast && config.base_percent==30 && config.max_percent==36);
+    speed_frame(adv);
+    assert(Control_Status().speed_word == adv && config.base_percent==30 && config.max_percent==36);
+
+    /* Verify highest preset (狂飙) sharp-corner outer wheel = 420, inner = 0, and path-invariant curve ratio. */
+    speed_frame(max_preset); speed_frame(max_preset);
+    assert(Control_Status().speed_word == max_preset && config.base_percent==40 && config.max_percent==48);
+    all_black_line();
+    advance(START_ALL_BLACK_MS + SAMPLE_MS);
+    assert(run_state == DRIVING && motor_armed && pwm_left == 400 && pwm_right == 400);
+    center_line();
+    advance(SAMPLE_MS);
+    assert(left_start_bar && pwm_left == 400 && pwm_right == 400);
+    set_gray(CH5_A, (1u << 10) | (1u << 11) | (1u << 8) | CH4_B);
+    advance(SAMPLE_MS);
+    assert(corner.direction == CORNER_LEFT && pwm_left == 0 && pwm_right == 420);
+    center_line();
+    advance(CORNER_CENTER_SAMPLES * SAMPLE_MS);
+    assert(corner.direction == CORNER_NONE);
+    /* Steady curve on CH2 (error = -30 mm): compare turning curvature ratio across 狂飙 and 稳定. */
+    set_gray(0u, (1u << 11));
+    advance(200u);
+    assert(pwm_right > pwm_left && pwm_right <= 480 && pwm_right > 340);
+    const float ratio_max = (float)(pwm_right - pwm_left) / (float)(pwm_right + pwm_left);
+    stop(WAITING);
+    center_line();
     speed_frame(SPEED_STABLE); speed_frame(SPEED_STABLE);
     assert(speed_word==SPEED_STABLE && config.base_percent==28 && config.max_percent==34);
+    start_tracking();
+    set_gray(0u, (1u << 11));
+    advance(200u);
+    assert(pwm_right > pwm_left && pwm_right <= 340 && pwm_right > 292);
+    const float ratio_stable = (float)(pwm_right - pwm_left) / (float)(pwm_right + pwm_left);
+    const float ratio_diff = ratio_max > ratio_stable ? ratio_max - ratio_stable : ratio_stable - ratio_max;
+    assert(ratio_diff < 0.03f);
+    stop(WAITING);
 }
 
 int main(void)

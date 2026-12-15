@@ -1103,7 +1103,10 @@ static void smooth_track_pwm(uint32_t now, uint16_t track_limit, bool boost_left
 
     const float cruise_pm = (float)(boost_left_curve ? speed_percent(SPD_BOOST) : speed_percent(SPD_BASE)) * 10.0f;
     const float max_pm = (float)speed_percent(SPD_MAX) * 10.0f;
-    const float curve_min_pm = (float)(boost_left_curve ? POST_OBS4_CURVE_MIN_PERCENT : speed_percent(SPD_CURVE)) * 10.0f;
+    const uint8_t curve_min_pct = (boost_left_curve && POST_OBS4_CURVE_MIN_PERCENT > speed_percent(SPD_CURVE))
+        ? (uint8_t)POST_OBS4_CURVE_MIN_PERCENT
+        : speed_percent(SPD_CURVE);
+    const float curve_min_pm = (float)curve_min_pct * 10.0f;
     const float offset = ctrl_error < 0.0f ? -ctrl_error : ctrl_error;
     const float abs_rate = rate < 0.0f ? -rate : rate;
     float base_pm = cruise_pm;
@@ -1118,14 +1121,27 @@ static void smooth_track_pwm(uint32_t now, uint16_t track_limit, bool boost_left
         base_pm = curve_min_pm;
     }
 
-    float d_term = config.kd * 10.0f * rate;
-    if (d_term > (float)TRACK_D_LIMIT_PM) {
-        d_term = (float)TRACK_D_LIMIT_PM;
-    } else if (d_term < -(float)TRACK_D_LIMIT_PM) {
-        d_term = -(float)TRACK_D_LIMIT_PM;
+    /* Scale steering by base_pm / stable_ref_base_pm so curve curvature (steering / base_pm)
+     * stays mathematically invariant across all higher speed presets. */
+    float ref_base_pm = (float)(TRACK_BASE_PERCENT * 10);
+    if (offset > (float)TRACK_PITCH_MM) {
+        const float range = (float)(TRACK_EDGE_MM - TRACK_PITCH_MM);
+        ref_base_pm -= ((offset - (float)TRACK_PITCH_MM) / range) *
+                       (float)((TRACK_BASE_PERCENT - CURVE_MIN_BASE_PERCENT) * 10);
+    }
+    if (ref_base_pm < (float)(CURVE_MIN_BASE_PERCENT * 10)) {
+        ref_base_pm = (float)(CURVE_MIN_BASE_PERCENT * 10);
+    }
+    const float speed_scale = base_pm > ref_base_pm ? (base_pm / ref_base_pm) : 1.0f;
+    const float d_limit = (float)TRACK_D_LIMIT_PM * speed_scale;
+    float d_term = config.kd * 10.0f * speed_scale * rate;
+    if (d_term > d_limit) {
+        d_term = d_limit;
+    } else if (d_term < -d_limit) {
+        d_term = -d_limit;
     }
     const float p_scale = (boost_left_curve && ctrl_error < 0.0f) ? 1.15f : 1.0f;
-    float steering = config.kp * 10.0f * p_scale * ctrl_error + d_term;
+    float steering = config.kp * 10.0f * p_scale * speed_scale * ctrl_error + d_term;
     const float headroom = max_pm - base_pm;
     const float steer_limit = base_pm < headroom ? base_pm : headroom;
     if (steering > steer_limit) {
@@ -1134,18 +1150,37 @@ static void smooth_track_pwm(uint32_t now, uint16_t track_limit, bool boost_left
         steering = -steer_limit;
     }
 
-    int32_t target_left = (int32_t)(base_pm + steering + 0.5f);
-    int32_t target_right = (int32_t)(base_pm - steering + 0.5f);
+    /* Speed up outer-wheel curve turning by scaling both wheels together (constant v_in/v_out). */
+    float raw_left = base_pm + steering;
+    float raw_right = base_pm - steering;
+    if (offset > (float)TRACK_PITCH_MM) {
+        const float outer = raw_left > raw_right ? raw_left : raw_right;
+        const float outer_cap = (float)track_limit < max_pm ? (float)track_limit : max_pm;
+        if (outer > 0.0f && outer < outer_cap) {
+            float ramp = (offset - (float)TRACK_PITCH_MM) / (float)(TRACK_EDGE_MM - TRACK_PITCH_MM);
+            if (ramp > 1.0f) ramp = 1.0f;
+            float boost = 1.0f + 0.15f * ramp;
+            if (outer * boost > outer_cap) {
+                boost = outer_cap / outer;
+            }
+            raw_left *= boost;
+            raw_right *= boost;
+        }
+    }
+
+    int32_t target_left = (int32_t)(raw_left + 0.5f);
+    int32_t target_right = (int32_t)(raw_right + 0.5f);
     clamp_track_pair(&target_left, &target_right, track_limit);
 
     float out_base = 0.5f * (float)(target_left + target_right);
     float out_steer = 0.5f * (float)(target_left - target_right);
     if (track_smooth.has_output) {
-        const float steer_step = offset >= (float)TRACK_OUTER_ERR_MM
+        const float steer_step = (offset >= (float)TRACK_OUTER_ERR_MM
             ? (float)TRACK_OUTER_STEER_STEP_PM
-            : (float)TRACK_STEER_STEP_PM;
+            : (float)TRACK_STEER_STEP_PM) * speed_scale;
         out_base = slew_float(track_smooth.last_base_pm, out_base,
-                              (float)TRACK_BASE_ACCEL_PM, (float)TRACK_BASE_DECEL_PM);
+                              (float)TRACK_BASE_ACCEL_PM * speed_scale,
+                              (float)TRACK_BASE_DECEL_PM * speed_scale);
         out_steer = slew_float(track_smooth.last_steer_pm, out_steer,
                                steer_step, steer_step);
     }
@@ -1352,9 +1387,11 @@ void Control_Step(uint32_t now)
     if (corner.direction != CORNER_NONE) {
         reset_track_smooth();
 #if defined(PA6_AVOIDANCE) && PA6_AVOIDANCE
-        const uint8_t outer_percent = (post_obs4_boost && corner.direction == CORNER_LEFT)
-            ? POST_OBS4_CORNER_LEFT_PERCENT
-            : speed_percent(SPD_CORNER);
+        const uint8_t cfg_corner = speed_percent(SPD_CORNER);
+        const uint8_t outer_percent = (post_obs4_boost && corner.direction == CORNER_LEFT &&
+                                       POST_OBS4_CORNER_LEFT_PERCENT > cfg_corner)
+            ? (uint8_t)POST_OBS4_CORNER_LEFT_PERCENT
+            : cfg_corner;
 #else
         const uint8_t outer_percent = speed_percent(SPD_CORNER);
 #endif

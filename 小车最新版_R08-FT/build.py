@@ -92,7 +92,7 @@ def main() -> None:
              "-Os", "-ffreestanding", "-ffunction-sections", "-fdata-sections",
              "-Wall", "-Wextra", "-Wconversion", "-Werror", "-nostdlib", "-I.",
              "-DMOTOR_PINOUT=3", "-DMOTOR_SLOW_DECAY=1", "-DMOTOR_BRAKE_ON_STOP=1",
-             "-DMOTOR_PWM_LIMIT=380", "-DCH1_IS_LEFT=1",
+             "-DMOTOR_PWM_LIMIT=480", "-DCH1_IS_LEFT=1",
              f"-DLINE_SAMPLE_MS={args.sample_ms}",
              f"-DLINE_LOSS_CONFIRM_MS={args.loss_confirm_ms}",
              f"-DLINE_LOSS_PROBE_MS={args.loss_probe_ms}",

@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 from run_archive import RUN
 from navigation import WEB_MODES
-from speed_profile import FIELDS, PRESETS
+from speed_profile import FIELDS, PRESETS, STEP
 import secrets
 import cv2
 import numpy as np
@@ -246,7 +246,7 @@ class MjpegStreamServer:
                     nav = parent.navigator
                     with nav.lock:
                         state = nav.speed.status(nav.nav is None)
-                    state.update(fields=FIELDS,presets=PRESETS)
+                    state.update(fields=FIELDS,presets=PRESETS,step=STEP)
                     return self.send_bytes(json.dumps(state).encode(),'application/json')
                 if self.path in ('/course.json','/course.png','/map.js','/map.css'):
                     mime = {'.json':'application/json','.png':'image/png',

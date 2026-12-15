@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-flags="-Isrc -std=c11 -Wall -Wextra -Werror -DMOTOR_PINOUT=3 -DMOTOR_PWM_LIMIT=380 -DCH1_IS_LEFT=1 -DLINE_SAMPLE_MS=5 -DLINE_LOSS_CONFIRM_MS=40 -DLINE_LOSS_PROBE_MS=3000 -DLINE_LOSS_WAIT_MS=3000"
+flags="-Isrc -std=c11 -Wall -Wextra -Werror -DMOTOR_PINOUT=3 -DMOTOR_PWM_LIMIT=480 -DCH1_IS_LEFT=1 -DLINE_SAMPLE_MS=5 -DLINE_LOSS_CONFIRM_MS=40 -DLINE_LOSS_PROBE_MS=3000 -DLINE_LOSS_WAIT_MS=3000"
 avoid="-DPA6_AVOIDANCE=1 -DPA6_ENCODER_LEFT_COUNTS=869 -DPA6_ENCODER_RIGHT_COUNTS=876 -DPA6_ENCODER_LEFT_SIGN=1 -DPA6_ENCODER_RIGHT_SIGN=-1"
 # Neither legacy pinouts nor a reversed sensor bar may silently produce a firmware.
 printf '#include "car_config.h"\n' | cc -Isrc -E -x c - >/dev/null
