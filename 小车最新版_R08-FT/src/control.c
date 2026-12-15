@@ -109,6 +109,11 @@ static uint32_t last_avoid_end_ms;
 static int32_t last_avoid_end_left_mm, last_avoid_end_right_mm;
 static uint8_t completed_bypasses;
 static bool long_approach;
+static struct {
+    bool pending, used;
+    uint8_t seq;
+    uint32_t at;
+} realign;
 static bool slow_handoff;
 static uint32_t probe_total_ms, stable_track_ms;
 static uint8_t loss_count;
@@ -348,6 +353,7 @@ static void start_if_all_black(uint32_t now)
     last_avoid_end_right_mm = 0;
     completed_bypasses = 0u;
     long_approach = false;
+    realign.pending = realign.used = false;
     slow_handoff = false;
     finish_sweep.covered = 0u;
 #endif
@@ -693,6 +699,11 @@ static void pause_search(uint32_t now, GuideReason why)
 
 static const char *gate_search(uint32_t now, int32_t left, int32_t right)
 {
+    if (avoidance.realigning && now-avoidance.rescue_start < 120u) {
+        suspend_vision(now);
+        vision.reason = GUIDE_SETTLE;
+        return 0;
+    }
     if (vision.reason == GUIDE_WAIT) avoidance.extended_search = true;
     if (search.settling && now-search.paused < 100) {
         suspend_vision(now);
@@ -752,6 +763,52 @@ static const char *gate_search(uint32_t now, int32_t left, int32_t right)
     return 0;
 }
 
+/* Once per run, after finish and obstacle checks. The request contains
+ * no steering. Stop first, then require a new pair of pivot packets. */
+static bool accept_realign(uint32_t now)
+{
+    VisionSnapshot f;
+    VisionUart_GetSnapshot(&f);
+    const VisionDecision *d = &f.latest;
+    if (realign.used || !left_start_bar || avoidance.phase != AVOID_FOLLOW ||
+        avoidance.missing || line.status != LINE_FOLLOW_TRACKING ||
+        recovery_phase != RECOVERY_IDLE || now-drive_started_ms < 1500u ||
+        (line.black_mask != 8 && line.black_mask != 16 && line.black_mask != 24 &&
+         line.black_mask != 12 && line.black_mask != 48) ||
+        !VisionUart_IsFresh(&f, now, 100) || d->flags != VISION_REALIGN ||
+        d->line_offset != 127 || d->speed_hint || d->obs_side ||
+        !rescue_permitted(&avoidance, -1, true) || !rescue_permitted(&avoidance, 1, true)) {
+        realign.pending = false;
+        return false;
+    }
+    const uint8_t delta = (uint8_t)(d->seq-realign.seq);
+    if (!realign.pending || now-realign.at > 130) {
+        realign.pending = true;
+        realign.at = f.last_rx_ms;
+        realign.seq = d->seq;
+        return false;
+    }
+    if (!delta || delta >= 128 || f.last_rx_ms == realign.at) return false;
+    realign.used = true;
+    reset_guide_window();
+    suspend_vision(now);
+    reset_track_smooth();
+    corner = (CornerState){0};
+    avoidance.phase = AVOID_RESCUE;
+    avoidance.phase_ms = avoidance.rescue_start = now;
+    avoidance.ordinary_search = avoidance.extended_search = avoidance.realigning = true;
+    avoidance.left_origin = false;
+    avoidance.rescue_twice = avoidance.retries = 0;
+    avoidance.rescue_turn = avoidance.attempts = 0;
+    avoidance.entry_left_mm = avoidance.rescue_left = avoidance.pose_left_mm;
+    avoidance.entry_right_mm = avoidance.rescue_right = avoidance.pose_right_mm;
+    avoidance.check = (RejoinCheck){0};
+    avoidance.centered_frames = avoidance.contact_frames = 0;
+    avoidance.rescue_exit = 0;
+    set_drive_pwm(0,0);
+    return true;
+}
+
 static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_limit,
                                    bool *post_obs4_boost)
 {
@@ -785,7 +842,10 @@ static bool avoidance_allows_track(uint32_t now, uint8_t raw, uint16_t *track_li
         (previous_phase == AVOID_VERIFY && avoidance.check.search == AVOID_RESCUE))
         search.turned = avoidance.rescue_turn;
     if (command.action == AVOID_REQUEST_VISION) {
-        request_vision(now, REJOIN_RESCUE_PERCENT);
+        request_vision(now, avoidance.realigning ? 18u : REJOIN_RESCUE_PERCENT);
+        if (avoidance.realigning && vision.mode == VIS_STEER && !vision.pivot) {
+            pause_search(now, GUIDE_INVALID);
+        }
         const char *fault = gate_search(now, left_mm, right_mm);
         if (fault) {
             avoidance.rescue_exit = fault;
@@ -1103,6 +1163,9 @@ void Control_Step(uint32_t now)
         return;
     }
     finish_pending = false;
+#if PA6_AVOIDANCE
+    if (accept_realign(now)) return;
+#endif
     const CornerDirection hint = wide_corner_hint(line.black_mask);
     const bool ambiguous = line.status == LINE_FOLLOW_AMBIGUOUS &&
         (hint == CORNER_NONE || (corner.direction != CORNER_NONE && corner.direction != hint));

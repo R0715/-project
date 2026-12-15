@@ -13,7 +13,7 @@ void Telemetry_Init(void)
     if (PA6_ENCODER_LEFT_COUNTS == 0u || PA6_ENCODER_RIGHT_COUNTS == 0u) {
         DebugUart_Write("SONAR CHECK | MOTOR DISARMED\r\n");
     } else {
-        DebugUart_Write("SONAR AVOIDANCE | " PINOUT_TAG " | NAV2 | MAP3.1\r\n");
+        DebugUart_Write("SONAR AVOIDANCE | " PINOUT_TAG " | NAV2 | MAP4\r\n");
     }
 #endif
     DebugUart_Write(PINOUT_TAG " CORNER LINE | CH1 LEFT" SAMPLE_BANNER LOSS_BANNER PROBE_BANNER WAIT_BANNER "\r\n");
@@ -38,7 +38,7 @@ static void report_nav(uint32_t now, const ControlStatus *s)
     int32_t l, r;
     Encoder_GetCounts(&l, &r);
     int32_t v[] = { (int32_t)now, l, r, s->black_mask, (int32_t)s->avoid->phase,
-        (int32_t)s->recovery, s->guide_allowed, s->guide_active, s->pwm_left,
+        s->avoid->realigning && s->avoid->phase == AVOID_RESCUE ? 3 : (int32_t)s->recovery, s->guide_allowed, s->guide_active, s->pwm_left,
         s->pwm_right, s->guide_sources, s->guide_handoffs, s->scan_mm, 0, 0, 0 };
     for (unsigned i = 0; i < 3; i++) {
         const AvoidanceRange *range = &s->avoid->ranges[i];

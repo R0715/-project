@@ -234,7 +234,7 @@ static void test_late_stripe(void)
         for (int i = 0; i < 160 && r.a.phase == AVOID_REJOIN; ++i) tick(&r, 0, 1);
         assert(r.a.phase == AVOID_RESCUE && r.a.check.grace_ms == granted);
         assert(tick(&r, 0, 0).action == AVOID_REQUEST_VISION);
-        assert(sample(&r, 0, 0, 0, 2000, 900).action == AVOID_BRAKE);
+        assert(sample(&r, 0, 0, 0, 5000, 900).action == AVOID_BRAKE);
         assert(r.a.phase == AVOID_STOPPED && r.a.fault == AVOID_LINE_TIMEOUT);
     }
     const uint8_t invalid[] = {0, 0x58, 0x3c, 0x80, 0x06};
@@ -439,8 +439,8 @@ static void test_grace_and_rescue_bounds(void)
     assert(r.a.phase == AVOID_RESCUE);
     assert(tick(&r, 0, 0).action == AVOID_REQUEST_VISION);
     Run end = r;
-    /* Center just before the 2 s deadline: dwell at rest, verify once. */
-    for (int i = 0; i < 397; ++i) tick(&end, 0, 0);
+    /* Center just before the 5 s deadline: dwell at rest, verify once. */
+    for (int i = 0; i < 997; ++i) tick(&end, 0, 0);
     for (int i = 0; i < 5; ++i) assert(tick(&end, 0x18, 0).action == AVOID_BRAKE);
     assert(end.a.phase == AVOID_VERIFY);
     Run failed = end;

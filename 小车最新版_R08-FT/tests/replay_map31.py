@@ -57,7 +57,7 @@ int main(void) {
 """
 
 
-def with_camera(folder,logs,calibration,first):
+def with_camera(folder,logs,calibration,first,map4=False):
     """Apply decoded frames at their stored NAV timestamp, without UART latency."""
     import json
     for key,index in (('194605',2),('195125',4),('195146',5)):
@@ -89,6 +89,9 @@ def with_camera(folder,logs,calibration,first):
                 if index==2 and 31150<=v.ms<=31280:
                     assert cmd.obs_side==2
                     decisions.append((v.ms,nav.side_basis,'R'))
+                elif nav.nav.allowed and index==5 and map4:
+                    assert not cmd.speed_hint and nav.proposal=='HOLD' and nav.block_reason=='CONFLICT'
+                    decisions.append((v.ms,nav.confidence,nav.block_reason))
                 elif nav.nav.allowed:
                     assert cmd.source==MAP_TURN and cmd.line_offset>0
                     decisions.append((v.ms,nav.confidence,cmd.line_offset*2))
@@ -102,6 +105,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('logs',type=Path)
     parser.add_argument('calibration',type=Path)
+    parser.add_argument('--map4',action='store_true',help='require braking on disputed 195146 heading')
     args=parser.parse_args()
     logs=(args.logs/'live.log').read_text().split('[STM32] SONAR AVOIDANCE')
     nav=Navigator('live',args.calibration)
@@ -153,12 +157,16 @@ def main():
             if len(actions)>=3:
                 break
     print('195146 hypothetical authorized responses',actions)
-    assert len(actions)==3 and all(a[1]=='HIGH' and a[2]=='MAP_TURN' and a[3]>0 for a in actions)
+    if args.map4:
+        assert len(actions)==3 and all(a[2]=='HOLD' and a[3]==127 for a in actions)
+        assert nav.block_reason=='CONFLICT'
+    else:
+        assert len(actions)==3 and all(a[1]=='HIGH' and a[2]=='MAP_TURN' and a[3]>0 for a in actions)
     old=next((args.logs.parent/'194605复盘').glob('*194605*.jsonl'))
     sides=replay(old,args.calibration)['checks'][4]
     assert sides['check']==sides['scan']==[2]
     print('194605 fourth encounter (2 = right obstacle)',sides)
-    with_camera(args.logs,logs,args.calibration,first)
+    with_camera(args.logs,logs,args.calibration,first,args.map4)
 
 
 if __name__=='__main__':

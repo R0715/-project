@@ -300,7 +300,7 @@ static void test_detour_and_timeout(int side, bool recover)
         now += 5u;
         assert(obstacle_avoidance_step(&avoidance, now, l_mm + 950, r_mm + 950, &white)
                .action == AVOID_REQUEST_VISION);
-        now += 2000u;
+        now += 5000u;
         scan(&avoidance, now, 4500u, 4500u, 4500u);
         assert(obstacle_avoidance_step(&avoidance, now, l_mm + 950, r_mm + 950, &white)
                .action == AVOID_BRAKE);

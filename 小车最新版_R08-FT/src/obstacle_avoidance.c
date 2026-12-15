@@ -1462,6 +1462,24 @@ static AvoidanceCommand rescue_step(ObstacleAvoidance *a, const LineFollowResult
         return stop(a, AVOID_LINE_TIMEOUT);
     }
     a->rescue_turn += (uint16_t)yaw;
+    if (a->realigning) {
+        /* The original stripe can only be released by a pivot. A new
+         * contact immediately revokes steering and goes to gray verify. */
+        if (!line->black_mask) a->left_origin = true;
+        if (elapsed >= 5000 || a->rescue_turn >= 560 || a->rescue_twice >= 650 ||
+            (!a->left_origin && a->rescue_turn >= 165)) {
+            a->rescue_exit = "REALIGN_LIMIT";
+            return stop(a, AVOID_LINE_TIMEOUT);
+        }
+        if (a->left_origin && line->black_mask) {
+            if (a->rescue_turn < 280 || !narrow_stripe(line)) return brake;
+            a->realigning = false;
+            a->centered_frames = a->contact_frames = 0;
+            return brake;
+        }
+        if (line->black_mask && !narrow_stripe(line)) return brake;
+        return (AvoidanceCommand){ .action = AVOID_REQUEST_VISION };
+    }
     if ((verifying || line->black_mask) && !rescue_permitted(a, 0, false)) {
         a->centered_frames = a->contact_frames = 0;
         if (verifying) return reject_verify(a, now, "RANGE");

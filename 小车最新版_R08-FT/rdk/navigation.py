@@ -15,7 +15,7 @@ import time
 import cv2
 import numpy as np
 
-from uart_proto import VisionDecision, SIDE, MAP_DRIVE, MAP_TURN, MAP_WAIT
+from uart_proto import REALIGN, VisionDecision, SIDE, MAP_DRIVE, MAP_TURN, MAP_WAIT
 
 ROOT = Path(__file__).parent
 COURSE = json.loads((ROOT/'course.json').read_text())
@@ -62,8 +62,9 @@ class Nav:
             check = (check*31 + (u ^ (u >> 16))) & 65535
         n = cls(*nums[:-1])
         if (check != nums[-1] or not 0 <= n.phase <= RESCUE or n.active not in SOURCES
-                or not 0 <= n.mask <= 255 or not 0 <= n.recovery <= 2 or n.allowed not in (0,1)
-                or n.allowed and (n.mask or not n.window) or n.active and not n.allowed
+                or not 0 <= n.mask <= 255 or not 0 <= n.recovery <= 3 or n.allowed not in (0,1)
+                or n.recovery==3 and n.phase!=RESCUE
+                or n.allowed and ((n.mask and n.recovery!=3) or not n.window) or n.active and not n.allowed
                 or max(abs(n.pwm_l), abs(n.pwm_r)) > 420 or not 0 <= n.scan <= 5000
                 or not 0 <= n.used <= 31 or not 0 <= n.hands <= 255
                 or any(not 0 <= v <= 65535 for v in n.ranges)):
@@ -122,6 +123,7 @@ def nearest(point, i, back=12, ahead=45):
     return lo+j, float(dist[j])
 
 
+MAP_Z = LINE[:,0]+1j*LINE[:,1]
 HEADINGS = np.unwrap([tangent(i) for i in range(len(LINE))])
 
 
@@ -131,7 +133,10 @@ class CameraGeometry:
         cfg = json.loads(Path(file).read_text()) if file else {}
         self.calibrated = False
         self.H = None
-        self.track = float(cfg.get('track_mm',147))
+        self.track = float(cfg.get('track_drive_mm',cfg.get('track_mm',147)))
+        self.pivot_track = float(cfg.get('track_pivot_mm',self.track))
+        if not 90<=self.pivot_track<=240:
+            raise ValueError('invalid pivot track')
         self.lead = float(cfg.get('gray_mm',71))
         self.start = float(cfg.get('nose_mm',110))
         self.sonar = float(cfg.get('sonar_mm',95))
@@ -141,6 +146,10 @@ class CameraGeometry:
                 and 0 <= self.sonar <= 250 and len(self.angles)==3 and len(self.wheel)==2
                 and all(100 < v < 4000 for v in self.wheel)):
             raise ValueError('invalid vehicle geometry')
+        self.measured_scale = "mm_per_count" in cfg
+        self.scale = cfg.get('mm_per_count',[151/v for v in self.wheel])
+        if len(self.scale)!=2 or not all(.08<=x<=.35 for x in self.scale):
+            raise ValueError('invalid mm_per_count')
         if file:
             pix = np.asarray(cfg['pixels_320x240'],float)
             floor = np.asarray(cfg['floor_mm'],float)
@@ -197,6 +206,22 @@ class Navigator:
             self.anchored = False
             self.progress = 0
             self.station = 0.0
+            self.sign = 1
+            self.peak = self.votes = self.curve_votes = 0
+            self.hypotheses = []
+            self.correction = None
+            self.curve_at = self.curve_path = -1000.
+            self.curve_sign = 0
+            self.reverse_start = None
+            self.reverse_seen = False
+            self.heading_conflict = False
+            self.last_fix = None
+            self.turn_side = 0
+            self.segment = None
+            self.segment_yaw = 0.
+            self.loss_anchor = None
+            self.fit_station = None
+            self.turn_target = None
             self.detour = None
             self.follow_hits = 0
             self.bends = deque(maxlen=45)
@@ -266,6 +291,8 @@ class Navigator:
             self.candidate = 'NONE'
             self.last_frame = -100.
             self.rescue_matches = 0
+            self.curve_votes = self.curve_sign = 0
+            self.hypotheses=[]
             self.streak = 0
             self.last_off = None
             self.delta = 0.
@@ -312,10 +339,11 @@ class Navigator:
             side = fresh and cmd.source == SIDE and n.phase in (CHECK,SCAN) and not n.recovery
             guide = fresh and cmd.source in (MAP_DRIVE,MAP_TURN) and n.allowed and n.window
             if (fresh and n.window and n.allowed and not guide and
-                    self.proposal == 'HOLD' and self.block_reason in ('SETTLE','RANGE_WAIT') and
+                    self.proposal == 'HOLD' and self.block_reason in ('SETTLE','RANGE_WAIT','CONFLICT','REPLAN','CLEARANCE','FRONT') and
                     'map' not in self.disabled):
                 cmd = VisionDecision(speed_hint=0,source=MAP_WAIT)
-            elif not (side or guide):
+            elif not (side or guide or (fresh and cmd.source==REALIGN and
+                    n.phase==FOLLOW and not n.recovery and self._request_ready(time.monotonic()))):
                 cmd = VisionDecision(speed_hint=0)
             return sender.send(cmd),sender.ser is not None
 
@@ -370,6 +398,10 @@ class Navigator:
         self.relock_pending = self.gap = True
         self.relock_path = self.path
         self.error = 550.
+        self.heading_conflict = True
+        self.reverse_seen = False
+        self.hypotheses = []
+        self.votes = 0
 
     def receive(self, line, now=None):
         now = time.monotonic() if now is None else now
@@ -470,8 +502,8 @@ class Navigator:
                     self.error = 600.
             else:
                 dt = n.ms-old.ms
-                dl = (n.l-old.l)*151/self.geo.wheel[0]
-                dr = (n.r-old.r)*151/self.geo.wheel[1]
+                dl = (n.l-old.l)*self.geo.scale[0]
+                dr = (n.r-old.r)*self.geo.scale[1]
                 if dt <= 0:
                     self.good_nav = 0
                     return
@@ -484,7 +516,11 @@ class Navigator:
                         self.scan_hint = None
                         self.error += 35.
                     self.gap = False
-                    turn = (dl-dr)/self.geo.track
+                    turn = (dl-dr)/(self.geo.pivot_track if dl*dr<0 else self.geo.track)
+                    if self.loss_anchor is not None and not n.window:
+                        self.loss_anchor[1]+=abs(turn)
+                    if self.segment is not None:
+                        self.segment_yaw += abs(turn)
                     ds = (dl+dr)/2
                     if self.window is not None and self.confidence in ('LOW','LOST'):
                         self.weak_travel += (abs(dl)+abs(dr))/2
@@ -493,12 +529,29 @@ class Navigator:
                     self.path += (abs(dl)+abs(dr))/2
                     move(self.pose,ds,turn)
                     move(self.raw,ds,turn)
-                    self._advance_route(n,ds,turn)
+                    stationary_pivot = dl*dr<0 and abs(ds)<.15*(abs(dl)+abs(dr))
+                    self._advance_route(n,ds,turn,stationary_pivot)
                     # Heading error while rotating primarily affects the next
                     # translation. Do not charge a stationary pivot as an arc.
-                    yaw_cost = 6 if dl*dr<0 and abs(ds)<.15*(abs(dl)+abs(dr)) else 15
+                    yaw_cost = 6 if stationary_pivot else 15
                     self.error = min(650.,self.error+abs(ds)*.038+abs(turn)*yaw_cost)
             self.nav, self.received = n, now
+            if n.phase==FOLLOW and n.recovery==1 and self.loss_anchor is None:
+                self.loss_anchor=[self.path,0.]
+            elif (n.phase not in (FOLLOW,RESCUE,VERIFY) or
+                  (n.phase==FOLLOW and not n.recovery and self.follow_hits>=12 and self.fixed())):
+                self.loss_anchor=None
+            if not n.window:
+                self.turn_target = None
+                self.segment = None
+                self.turn_side = 0
+            if (old and old.recovery==3 and n.recovery!=3 and self.sign<0 and
+                    abs(wrap(tangent(self.progress)-self.pose[2]))<1.):
+                self.sign = 1
+                self.votes = self.curve_votes = 0
+                self.hypotheses = []
+                self.reverse_seen = False
+                self.detour = None
             if not n.window:
                 self.rescue_matches = 0
             self.good_nav += 1
@@ -554,7 +607,9 @@ class Navigator:
                 self.last_block = now
                 self.pivot_origin = None
             self._match_gray(n,now)
-            if self.fixed() and self.seen>=8:
+            self.peak=max(self.peak,round(self.station))
+            if self.fixed() and self.seen>=8 and n.phase==FOLLOW and not n.recovery and self.follow_hits>=3 and self.loss_anchor is None:
+                self.last_fix=xy(self.pose)+[round(degrees(self.pose[2]),1)]
                 self.trusted=(now,self.path,self.raw.copy(),self.pose.copy())
             if self.anchored and not self.gap and (n.window or n.phase in (5,8) or n.recovery):
                 for a,r in zip(self.geo.angles,n.ranges):
@@ -578,26 +633,26 @@ class Navigator:
             return n
 
     def fixed(self):
-        return self._localized() and not self.relock_pending and self.good_nav>=2
+        return self._localized() and self._direction()!='SUSPECT' and not self.heading_conflict and not self.relock_pending and self.good_nav>=2
 
     def _localized(self, max_error=155.):
         return bool(self.anchored and not self.route_end and self.error<=max_error and
                     0<=self.pose[0]<=6200 and 0<=self.pose[1]<=2000)
 
-    def _advance_route(self,n,ds,turn):
+    def _advance_route(self,n,ds,turn,stationary_pivot=False):
         # Track distance along the route independently of Cartesian drift.
         # An orbit contributes its forward projection, not its entire arc.
-        if not self.anchored or self.route_end:
+        if not self.anchored or (self.route_end and self.sign>0):
             return
         if n.phase!=FOLLOW or n.recovery:
-            if self.detour is None:
+            if self.detour is None or (n.phase==CHECK and self.nav and self.nav.phase==FOLLOW):
                 self.detour = (self.station,self.raw.copy())
                 self.bends.clear()
             start,p = self.detour
             forward = (self.raw[:2]-p[:2]) @ arrow(p[2])
             # The track may bend during a long detour. Bound progress by
             # both the along-heading projection and the reachable local arc.
-            prior = start+min(1150.,max(0.,float(forward)))
+            prior = max(0.,start+self.sign*min(1150.,max(0.,float(forward))))
             self.station = prior
             if self.error<155 and n.phase in (5,8,VERIFY) and n.mask in (8,16,24):
                 j,d=nearest(body(self.pose,0,self.geo.lead),min(len(LINE)-1,round(prior/10)),15,21)
@@ -605,18 +660,26 @@ class Navigator:
                     self.station += clip(j*10-prior,90.)
             self.follow_hits = 0
         else:
+            if self.detour is not None:
+                self.votes = self.curve_votes = 0
+                self.hypotheses = []
+                self.fit_station = None
             self.detour = None
-            # Undercount single-wheel pivots and oscillation. This is a
-            # progress prior only, not a calibrated measurement of slip.
-            self.station += max(0.,ds-.30*abs(turn)*self.geo.track)
-        if self.station > COURSE['length']+120:
-            self.route_end = True
+            if self.geo.measured_scale:
+                # Wheel mean already measures axle arc length on a bend.
+                # Reject near-stationary counter-rotation even with wheel mismatch.
+                step = 0. if stationary_pivot else max(0.,ds)
+            else:
+                # Compatibility with the original nominal wheel calibration.
+                step = max(0.,ds-.30*abs(turn)*self.geo.track)
+            self.station = max(0.,self.station+self.sign*step)
+        self.route_end = self.sign>0 and self.station > COURSE['length']+120
         self.progress = min(len(LINE)-1,round(self.station/10))
 
     def _fit_bend(self,off):
         # Compare the last ~0.5 m of yaw differences to nearby tangents.
         # Absolute encoder heading is deliberately excluded.
-        if self.bends and self.station-self.bends[-1][0]<12:
+        if self.sign<0 or (self.bends and self.station-self.bends[-1][0]<12):
             return
         self.bends.append((self.station,self.raw[2]+.6*atan2(off,self.geo.lead)))
         if len(self.bends)<15:
@@ -637,8 +700,126 @@ class Navigator:
         err=np.std(diff,axis=1)
         k=int(err.argmin())
         if err[k]<.38 and np.median(err)-err[k]>.045:
+            if self.heading_conflict:
+                if self.follow_hits>=18 and self.path-self.relock_path>=240 and self.seen>=14 and err[k]<.19:
+                    self.heading_conflict=False
+                    self.error=140.
+                return
             self.station+=clip((int(search[k])-self.progress)*1.2,4.)
             self.progress=min(len(LINE)-1,round(self.station/10))
+
+    def _direction(self):
+        if not self.anchored or self.gap or (self.nav and self.nav.recovery==3):
+            return 'UNKNOWN'
+        if self.sign<0:
+            return 'REVERSE' if self.reverse_seen else 'SUSPECT'
+        if self.votes>0:
+            return 'SUSPECT'
+        return 'UNKNOWN' if self.heading_conflict else 'FORWARD'
+
+    def _orient(self,off):
+        # A stripe has no intrinsic direction. Count sustained disagreement
+        # against the route tangent before applying any heading correction.
+        delta=abs(wrap(self.pose[2]+.45*atan2(off,self.geo.lead)-tangent(self.progress)))
+        if delta>2.43:
+            self.votes=min(12,self.votes+1)
+        elif delta<.96:
+            self.votes=max(-12,self.votes-1)
+        else:
+            self.votes=0
+        if (self.sign>0 and self.votes>=4) or (self.sign<0 and self.votes<=-5):
+            self.sign=-self.sign
+            self.bends.clear()
+            self.route_end=False
+            self.reverse_start=self.path
+            self.reverse_seen=False
+            self.goal=None
+            self.trusted=None
+            self.curve_votes=0
+            self.hypotheses=[]
+            self.heading_conflict=True
+            self.error=max(175.,self.error)
+        if self.sign<0 and self.reverse_start is not None and self.votes>=8 and self.path-self.reverse_start>=110:
+            self.reverse_seen=True
+
+    def _curve(self,points,now):
+        """Fit the observed stripe to two directed windows of the map.
+
+        Anchor on the gray bar. Compare shapes in body coordinates, so a
+        large odometry translation cannot by itself win the vote. Distance
+        along the polyline, not image row, indexes the course.
+        """
+        n=self.nav
+        if (not self.geo.calibrated or not self.anchored or self.gap or
+                n.phase!=FOLLOW or n.recovery or not self.follow_hits or
+                len(points)<6 or self.streak<2):
+            return
+        bits=[i for i in range(8) if n.mask & (1<<i)]
+        off=6*(bits[0]+bits[-1])-42
+        # Complex plane uses real forward and imaginary right.
+        z=np.array([f-self.geo.lead+1j*(r-off) for r,f in points if f>self.geo.lead+20])
+        if len(z)<6 or z[-1].real-z[0].real<95:
+            return
+        arc=np.cumsum(abs(np.diff(np.r_[0j,z])))
+        if arc[-1]>800:
+            return
+        ix=np.linspace(0,len(z)-1,min(16,len(z))).astype(int)
+        z=z[ix]
+        steps=np.rint(arc[ix]/10).astype(int)
+        span=55 if self.relock_pending or self.error>155 else 27
+        centers=np.arange(max(0,self.progress-span),min(len(LINE),self.progress+span+1))
+        fits=[]
+        for sign in (1,-1):
+            js=centers[(centers+sign*steps[-1]>=0)&(centers+sign*steps[-1]<len(LINE))]
+            if not len(js):
+                continue
+            shapes=MAP_Z[js[:,None]+sign*steps]-MAP_Z[js,None]
+            yaw=np.angle(shapes@z.conj())
+            residual=np.mean(np.minimum(120,abs(shapes-np.exp(1j*yaw[:,None])*z)),axis=1)
+            angle=abs(wrap(yaw-self.pose[2]))
+            score=residual+np.minimum(angle,2.)*31+abs(js-self.progress)*.58
+            k=int(score.argmin())
+            j=int(js[k])
+            center=MAP_Z[j]-np.exp(1j*yaw[k])*(self.geo.lead+1j*off)
+            fits.append(dict(sign=sign,j=j,pose=[round(center.real,1),round(center.imag,1),
+                       round(degrees(yaw[k]),1)],score=round(float(score[k]),1),
+                       residual=round(float(residual[k]),1)))
+        self.curve_raw=self.raw.copy()
+        self.hypotheses=sorted(fits,key=lambda h:h['score'])
+        if not fits:
+            return
+        best=self.hypotheses[0]
+        sign,j=best['sign'],best['j']
+        target=np.array(best['pose'][:2])
+        diff=wrap(best['pose'][2]*pi/180-self.pose[2])
+        if (best['residual']>36 or abs(diff)>.95 or
+                len(fits)>1 and self.hypotheses[1]['score']-best['score']<18):
+            self.curve_votes=0
+            return
+        coherent=(self.fit_station is not None and self.curve_sign==sign and now-self.curve_at<.32 and
+                  abs((j-self.progress)-self.fit_station)<18)
+        self.curve_votes=self.curve_votes+1 if coherent else 1
+        self.curve_sign,self.fit_station=sign,j-self.progress
+        self.curve_at,self.curve_path=now,self.path
+        if self.curve_votes<3 or sign!=self.sign:
+            return
+        shift=target-self.pose[:2]
+        distance=float(np.linalg.norm(shift))
+        if distance>800:
+            return
+        correction=shift*min(1.,18/max(distance,1))
+        self.pose[:2]+=correction
+        self.pose[2]=wrap(self.pose[2]+clip(.18*diff,.065))
+        self.station=max(0.,self.station+clip((j-self.progress)*2,12))
+        self.progress=min(len(LINE)-1,round(self.station/10))
+        self.peak=max(self.peak,round(self.station))
+        self.correction=dict(reason='CURVE',mm=round(float(np.linalg.norm(correction)),1),
+                             deg=round(degrees(clip(.18*diff,.065)),1),ms=n.ms)
+        self.observed+=1
+        if self.curve_votes>=3 and distance<160 and abs(diff)<.52:
+            self.heading_conflict=self.relock_pending=False
+            self.error=max(35.,.72*self.error+.28*distance)
+            self.seen+=1
 
     def _match_gray(self,n,now):
         bits = [i for i in range(8) if n.mask & (1<<i)]
@@ -650,40 +831,56 @@ class Navigator:
                 self.gray.clear()
             return
         off=6*(bits[0]+bits[-1])-42
-        if self.anchored and not self.route_end:
+        if self.anchored and self.route_end:
+            self._orient(off)
+            return
+        if self.anchored:
             # Keep correction time constants stable across a missed report
             # or a lower-rate archive. One sample still counts as one hit.
             ticks=1 if self.last_gray_fit is None else max(1,min(4,(n.ms-self.last_gray_fit)/40))
             self.last_gray_fit=n.ms
             self.follow_hits+=1
+            self._orient(off)
             self._fit_bend(off)
             point=body(self.pose,off,self.geo.lead)
             j,dist=nearest(point,self.progress,12,12)
-            diff=wrap(tangent(j)-self.pose[2])
+            diff=wrap(tangent(j)+(pi if self.sign<0 else 0)-self.pose[2])
             consistent=dist<min(140.,self.error+55) and abs(diff)<.95
+            if self.follow_hits>=3 and self.votes<=0:
+                # Keep the along-track residual bounded as well as the lateral
+                # one; a centered stripe alone does not validate a candidate.
+                head=tangent(self.progress)+(pi if self.sign<0 else 0)
+                residual=LINE[self.progress]-point
+                size=float(np.linalg.norm(residual))
+                if size>45 and abs(wrap(head-self.pose[2]))<1.95 and size<850:
+                    self.pose[:2]+=residual*min(.28,30*ticks/size)
+                    if not consistent:
+                        self.pose[2]=wrap(self.pose[2]+clip(.19*wrap(head-self.pose[2]),.13*ticks))
             if consistent:
                 normal=arrow(tangent(j)+pi/2)
                 self.pose[:2]+=normal*clip(float((LINE[j]-point)@normal)*(1-.62**ticks),14.)
                 self.pose[2]=wrap(self.pose[2]+clip(diff*(1-.88**ticks),.055*ticks))
-                self.error=max(25.,.86*self.error+.14*dist)
+                self.error=max(175. if self.heading_conflict else 25.,.86*self.error+.14*dist)
                 self.seen+=1
-                if self.relock_pending and self.seen>=12 and self.follow_hits>=12 and self.path-self.relock_path>=100 and self.error<85:
+                if not self.heading_conflict and self.relock_pending and self.seen>=12 and self.follow_hits>=12 and self.path-self.relock_path>=100 and self.error<85:
                     self.relock_pending=False
             elif self.follow_hits>=5 and abs(off)<=24 and self.progress<len(LINE)-3:
-                # Only relock after continuous single-stripe tracking. A new
-                # estimate cannot grant steering until independently matched.
-                j=self.progress
-                head=wrap(tangent(j)-clip(atan2(off,self.geo.lead),.35))
-                self.pose=np.r_[LINE[j]-self.geo.lead*arrow(head)-off*arrow(head+pi/2),head]
-                self.error=175.
-                self.relocks+=1
-                self.relock_path=self.path
-                self.relock_pending=True
-                self.follow_hits=0
-                self.clear.clear()
-                self.camera.clear()
-                self.gray.clear()
-                self.seen=0
+                if not self.relock_pending:
+                    self.relocks+=1
+                    self.relock_path=self.path
+                    self.relock_pending=self.heading_conflict=True
+                    self.trusted=None
+                    self.seen=0
+                    self.clear.clear()
+                    self.correction=dict(reason='CONFLICT',mm=round(dist),
+                                         deg=round(degrees(diff),1),ms=n.ms)
+                # Bounded lateral convergence without a heading snap. Do not
+                # infer direction or confidence from repeated gray hits alone.
+                self.error=max(self.error,175.)
+                if abs(diff)<.85 and dist<600 and self.path>self.relock_path:
+                    normal=arrow(tangent(j)+pi/2)
+                    self.pose[:2]+=normal*clip(float((LINE[j]-point)@normal),8.)
+                    self.pose[2]=wrap(self.pose[2]+clip(diff*.08,.04))
             elif not consistent:
                 self.error=min(650.,self.error+9.)
         self.gray.append((now,self.path,self.raw[2],body(self.raw,off,self.geo.lead),
@@ -799,6 +996,8 @@ class Navigator:
                                     cross,self.raw[2],self.path))
         if not self.fixed() or (self.approach and now-self.approach[-1][0]<.085):
             return
+        if self.sign<0:
+            return
         j = round(self.progress+arc/10)
         if 28<=j<len(LINE)-27:
             self.approach.append((now,j,cross))
@@ -848,7 +1047,7 @@ class Navigator:
         if side or not self.nav or self.nav.phase not in (CHECK,SCAN) or self.nav.recovery:
             return side
         n,m=self.nav,self.marker
-        if (not self.fixed() or not self.geo.calibrated or not 0<=now-self.last_frame<=.18
+        if (self.sign<0 or not self.fixed() or not self.geo.calibrated or not 0<=now-self.last_frame<=.18
             or not m or not m.get('confirmed') or m['side']=='?' or abs(m['offset'])<30
             or not 3<=m['station']-self.progress<=45):
             return 0
@@ -906,7 +1105,12 @@ class Navigator:
         # at the currently corroborated distance. Echo loss requires three.
         if len(votes)==2:
             (ta,da,ca),(tb,db,cb)=votes
-            if (not ranges or now-tb>.25 or tb-ta>.32 or abs(da-db)>55 or
+            # A stop may separate the two observations. Require the same
+            # odometry-compensated depth and a new close frontal echo.
+            paired=(n.phase==CHECK and 0<n.front<=230 and now-tb<.15 and
+                    tb-ta<=.55 and abs(da-db)<20 and abs(ca-cb)<18 and
+                    min(abs(ca),abs(cb))>=30 and abs(depth-self.geo.sonar-n.front)<40)
+            if not paired and (not ranges or now-tb>.25 or tb-ta>.32 or abs(da-db)>55 or
                     min(abs(ca),abs(cb))<45 or abs(ca-cb)>28 or
                     not any(abs(depth-self.geo.sonar-r)<70 for r in ranges)):
                 return 0
@@ -922,7 +1126,7 @@ class Navigator:
         return side
 
     def _grade(self,now):
-        if self.gap or self.relock_pending or self.good_nav<2 or self.seen<8:
+        if self._direction()=='SUSPECT' or self.gap or self.heading_conflict or self.relock_pending or self.good_nav<2 or self.seen<8:
             return 'LOST'
         if self.fixed():
             return 'HIGH'
@@ -947,41 +1151,60 @@ class Navigator:
         return pred
 
     def _pivot_clear(self, now):
+        x,y=self.pose[:2]
+        # Padded V18 rear reaches farther than the nose. A pivot is valid
+        # only over a recent swept corridor, never on three forward rays alone.
+        radius=hypot(90,max(140,self.geo.start))
         if self.pivot_origin is not None:
             t,origin=self.pivot_origin
-            if now-t>2.6 or np.linalg.norm(self.raw[:2]-origin)>32:
+            if now-t>(4.5 if self.nav and self.nav.recovery==3 else 2.6) or np.linalg.norm(self.raw[:2]-origin)>32:
                 self.pivot_origin=None
         self.pivot_denial=None
-        # Trial unlock (Plan A): keep real-time sonar hardware clearance only;
-        # temporarily disable BORDER / REAR / SWEEP_BLOCKED soft locks.
         if self.nav.front<180 or min(self.nav.left,self.nav.right)<200:
             self.pivot_denial='RANGE_WAIT'
         elif now-self.last_block<.12:
             self.pivot_denial='SETTLE'
+        elif min(x,y,6200-x,2000-y)<radius+32+min(self.error,200.):
+            self.pivot_denial='BORDER'
+        elif self.pivot_origin is None and not any(
+                .2<=now-t<2.6 and -350<=f<=-110 and abs(r)<95
+                for t,p in reversed(self.clear) for r,f in [relative(self.pose,p[:2])]):
+            self.pivot_denial='REAR'
+        elif (any(hypot(o['x']-x,o['y']-y)<radius+80 for o in self.clearance_points)
+              or any(np.linalg.norm(p-self.pose[:2])<radius+30 for t,p in self.echoes if now-t<.6)):
+            self.pivot_denial='SWEEP_BLOCKED'
         return self.pivot_denial is None
 
     def _permissions(self,now):
         n=self.nav
         pivot=self._pivot_clear(now)
-        # Trial unlock (Plan A): keep real-time sonar clearances matching STM32
-        # rescue_permitted; temporarily disable border / weak_travel / LOST locks.
         drive=n.front>230 and min(n.left,n.right)>=180 and now-self.last_block>=.12
+        # Keep vehicle center inside the mat and the next short roll clear.
+        x,y=self.pose[:2]
+        if min(x,y,6200-x,2000-y)<110:
+            drive=False
+        if self.confidence=='LOST':
+            drive=False
+            pivot=(pivot and self._prior(now) is not None and self.geo.calibrated and
+                   0<=now-self.last_frame<=.18 and self.blind_turn<26 and self.error<500)
+        if self.confidence in ('LOW','LOST') and self.weak_travel>=65:
+            drive=pivot=False
         return dict(forward=drive,left=drive and n.left>=205,right=drive and n.right>=205,
                     turn_l=pivot and n.left>=225,turn_r=pivot and n.right>=225)
 
     def _map_offset(self, can_turn=True, permissions=None, now=0.):
         self.target = None
         self.map_reason = 'UNLOCALIZED'
-        if not self.anchored or self.route_end or self.good_nav<2:
+        if not self._localized(410. if self.confidence=='LOW' else 300.) or self.relock_pending or self.seen<8 or self.good_nav<2:
             return None
-        j,dist = nearest(self.pose[:2],self.progress,25,60)
-        if dist>900 or j>=len(LINE)-2:
+        j,dist = nearest(self.pose[:2],self.progress,16,40)
+        if dist>450 or j>=len(LINE)-10:
             return None
         self.map_reason = 'NO_TARGET'
         options=[]
-        # Trial unlock (Plan A): widen target search and drop border / historical
-        # obstacle ray / strict heading-mismatch filters; keep real-time sonar permissions.
-        candidates=list(range(max(j+6,self.progress+2),min(j+55,len(LINE)-2),3))
+        # Recheck the locked target each cycle. The smallest feasible turn
+        # matters more than a short intercept beside an obstacle.
+        candidates=list(range(max(j+9,self.progress+3),min(j+40,len(LINE)-4),3))
         if self.goal is not None and self.goal>j:
             candidates.insert(0,self.goal)
         for k in candidates:
@@ -990,7 +1213,9 @@ class Navigator:
             r,f=relative(self.pose,LINE[k])
             length=hypot(r,f)
             angle=atan2(r,f)
-            if not 80<=length<=900 or abs(angle)>3.11:
+            if not 105<=length<=505 or abs(angle)>3.11:
+                continue
+            if min(*LINE[k],6200-LINE[k,0],2000-LINE[k,1])<105:
                 continue
             if not can_turn and abs(angle)>(.16 if self.turning else .48):
                 self.map_reason = 'CLEARANCE'
@@ -1002,11 +1227,23 @@ class Navigator:
                 if not permissions[key]:
                     self.map_reason='CLEARANCE'
                     continue
-            mismatch=abs(wrap(tangent(k)-self.pose[2]-angle))
-            options.append((abs(length-230)+80*abs(angle)+65*mismatch,k,angle))
-            if k==self.goal:
-                options=[options[-1]]
-                break
+            ray=(LINE[k]-self.pose[:2])/length
+            if any(np.linalg.norm(v-ray*max(0,min(v@ray,length)))<130
+                   for t,p in self.echoes if now-t<.55 for v in [p-self.pose[:2]]):
+                self.map_reason='CLEARANCE'
+                continue
+            for o in self.clearance_points:
+                v=np.array([o['x'],o['y']])-self.pose[:2]
+                if np.linalg.norm(v-ray*max(0,min(v@ray,length)))<155:
+                    self.map_reason = 'CLEARANCE'
+                    break
+            else:
+                mismatch=abs(wrap(tangent(k)-self.pose[2]-angle))
+                if mismatch<1.65:
+                    options.append((abs(length-230)+80*abs(angle)+65*mismatch,k,angle))
+                    if k==self.goal:
+                        options=[options[-1]]
+                        break
         if not options:
             self.goal=None
             return None
@@ -1020,14 +1257,19 @@ class Navigator:
         if not n or len(points)<2:
             self.rescue_matches=0
             return False
+        self._curve(points,now)
         near,far = np.array(self.fov[0]), np.array(self.fov[-1])
+        if self.sign<0 or n.recovery==3:
+            # Reverse fit already uses the full stripe; the legacy forward
+            # endpoint filter must not pull it back to the outbound heading.
+            return self.curve_sign<0 and self.curve_votes>=3 and self.curve_at==now
         j,d = nearest(near,self.progress,10,70)
         k,e = nearest(far,j,10,65)
-        # A freshly snapped pose is display-only. It can graduate while
+        # A disputed pose is display-only. It can graduate while
         # stationary only through independent, consecutive near/far matches.
-        stationary = (n.window and self.relock_pending and not self.gap and
+        stationary = (n.window and (self.relock_pending or self.error>300 or self.loss_anchor is not None) and not self.gap and
                       self.good_nav>=3 and self.geo.calibrated and not n.pwm_l and not n.pwm_r and
-                      self.anchored and not self.route_end and self.error<=220)
+                      self.anchored and not self.route_end and self.error<=450)
         recover = n.window and self._prior(now) is not None
         if stationary:
             dx,dy=far-near
@@ -1037,9 +1279,10 @@ class Navigator:
                    abs(alignment)<.22 and abs(wrap(self.pose[2]-tangent(j)))<.45)
             self.rescue_matches=self.rescue_matches+1 if close else 0
             if self.rescue_matches>=6:
-                self.relock_pending=False
+                self.relock_pending=self.heading_conflict=False
                 self.seen=max(8,self.seen)
-                self.error=max(156.,self.error)
+                self.error=min(240.,max(156.,self.error))
+                self.loss_anchor=None
                 self.rescue_matches=0
         else:
             self.rescue_matches=0
@@ -1064,7 +1307,7 @@ class Navigator:
                     self.error = max(28., 0.90*self.error + 0.10*d)
                 self.delta = amount
                 self.observed += 1
-                if self.streak>=4 and self.seen>=10 and self.error<95:
+                if not self.heading_conflict and self.streak>=4 and self.seen>=10 and self.error<95:
                     self.relock_pending=False
                 self._landmark(red)
         if self.projected and self.streak>=2 and n.phase in (FOLLOW,8,RESCUE):
@@ -1084,7 +1327,7 @@ class Navigator:
                 return self.command(now) if plan else None
             self.last_frame = now
             n = self.nav
-            if image.finish_line and self.progress>=len(LINE)-45 and self._localized(260.):
+            if image.finish_line and self.sign>0 and self.progress>=len(LINE)-45 and self._localized(260.):
                 self.bar_ms=n.ms
             strong = (image.line_valid and not ambiguous and not image.finish_line
                       and abs(image.line_offset)<=100 and len(ribbon)>=2)
@@ -1094,6 +1337,7 @@ class Navigator:
             stable = strong and self.last_off is not None and abs(image.line_offset-self.last_off)<=32
             self.streak = (self.streak+1 if stable else 1) if strong else 0
             if not stable:
+                self.curve_votes=0
                 self.rescue_matches=0
             self.last_off = image.line_offset if strong else None
             points = self.geo.project(ribbon) if strong else []
@@ -1101,17 +1345,99 @@ class Navigator:
             self.candidate = ('MATCH' if match else 'UNMATCHED') if strong else 'NONE'
             return self.command(now) if plan else None
 
+    def _request_ready(self,now):
+        # A centered stripe by itself can never initiate a U-turn.
+        n=self.nav
+        return bool(self.reverse_seen and self.sign<0 and self.fixed() and
+                    self.seen>=8 and self.geo.calibrated and self.curve_sign==-1 and
+                    self.curve_votes>=5 and 0<=now-self.curve_at<.18 and
+                    self.path-self.curve_path<70 and self.streak>=3 and self.votes>=6 and
+                    n and n.phase==FOLLOW and not n.recovery and n.mask in (8,12,16,24,48) and
+                    'map' not in self.disabled and self.mode in ('live','full') and
+                    min(n.ranges)>=225 and self._pivot_clear(now))
+
+    def _consensus(self,now,angle):
+        if self.heading_conflict or self._direction()=='SUSPECT':
+            return False
+        if self.confidence=='LOW' and self._prior(now) is None:
+            return False
+        if self.target is None or now-self.curve_at>.3 or not self.hypotheses:
+            return True
+        # Transport each plausible hypothesis from its observation time.
+        # An ambiguous branch must support the same intercept and steering.
+        for h in self.hypotheses:
+            if h['score']>self.hypotheses[0]['score']+18:
+                continue
+            if h['sign']!=self.sign:
+                return False
+            p=np.array(h['pose'],float)
+            p[2]*=pi/180
+            p[:2]=body(p,*relative(self.curve_raw,self.raw[:2]))
+            p[2]+=wrap(self.raw[2]-self.curve_raw[2])
+            r,f=relative(p,np.array(self.target))
+            if abs(wrap(atan2(r,f)-angle))>.42:
+                return False
+        return True
+
     def _plan(self, now, preview):
         n=self.nav
         self.motion=self._permissions(now)
         if not preview and now<self.settle_until:
             return 'SETTLE',None
+        if not preview and self.segment is not None:
+            distance=self.path-self.segment
+            if distance>=(110 if self.confidence=='HIGH' else 65) or self.segment_yaw>=.89:
+                self.segment=self.goal=None
+                self.settle_until=now+.16
+                return 'SETTLE',None
+        if n.recovery==3:
+            self.motion.update(forward=False,left=False,right=False)
+            if self.confidence not in ('HIGH','MEDIUM') or self.gap or not self.reverse_seen:
+                return 'CONFLICT',None
+            if self.turn_target is None:
+                self.turn_target=tangent(self.progress)
+            delta=wrap(self.turn_target-self.pose[2])
+            if abs(delta)<.12:
+                return 'ALIGN_WAIT',None
+            if not self.turn_side:
+                self.turn_side=1 if delta>0 else -1
+            if self.turn_side*delta<0 and abs(delta)<2.7:
+                return 'ALIGN_WAIT',None
+            key='turn_r' if self.turn_side>0 else 'turn_l'
+            if not self.motion[key]:
+                return 'CLEARANCE',None
+            self.target=xy(self.pose[:2]+220*arrow(self.turn_target))
+            return 'REALIGN',self.turn_side*min(abs(delta),.78)
         if not preview and self.budget.get('attempts',0)>self.last_attempt:
             self.last_attempt=self.budget['attempts']
             self.goal=None
+        if self.confidence in ('LOW','LOST') and self.weak_travel>=65:
+            return 'PROBE_LIMIT',None
+        if (self.loss_anchor and self.path-self.loss_anchor[0]>280 and
+                self.loss_anchor[1]>1. and
+                self._prior(now) is None and self.confidence!='HIGH' and
+                not (self.window is not None and self.last_action)):
+            return 'CONFLICT',None
+        if self._direction()=='SUSPECT' or self.heading_conflict:
+            return 'CONFLICT',None
+        if self.confidence=='LOST':
+            # No target coordinates from an invalid fix. Only try reacquiring
+            # within the last trusted corridor, toward its tangent.
+            if self._prior(now) is None or not self.geo.calibrated or not 0<=now-self.last_frame<=.18:
+                return 'UNLOCALIZED',None
+            if self.blind_turn>=26:
+                return 'PROBE_LIMIT',None
+            delta=wrap(tangent(self.progress)-self.pose[2])
+            preferred='turn_l' if delta<0 else 'turn_r'
+            if abs(delta)<.10 or not self.motion[preferred]:
+                return 'CLEARANCE',None
+            return 'SEARCH',clip(delta,min(14.,28.-self.blind_turn)*pi/180)
         old=self.goal
         angle=self._map_offset(self.motion['turn_l'] or self.motion['turn_r'],self.motion,now)
         if angle is not None:
+            if not self._consensus(now,angle):
+                self.goal=None
+                return 'CONFLICT',None
             return 'OK',angle
         if old is not None:
             self.excluded[old]=now+.4
@@ -1126,7 +1452,7 @@ class Navigator:
             r,f=relative(self.pose,aim)
             delta=atan2(r,f)
             turn='turn_r' if delta>0 else 'turn_l'
-            if abs(delta)>.28 and self.motion[turn] and n.scan<2000:
+            if abs(delta)>.28 and self.motion[turn] and n.scan<460:
                 self.target=xy(aim)
                 return 'ADJUST',clip(delta,.32)
         return self.map_reason,None
@@ -1150,6 +1476,10 @@ class Navigator:
             why = 'NO_NAV'
         elif self.mode not in ('live','full'):
             why = 'OBSERVE'
+        elif self._request_ready(now):
+            self.proposal=self.stage=why='REALIGN'
+            self.plan_angle=round(degrees(wrap(tangent(self.progress)-self.pose[2])),1)
+            cmd=VisionDecision(speed_hint=0,source=REALIGN)
         elif n.phase in (CHECK,SCAN) and self.side_hint:
             self.proposal='SIDE'
             cmd = VisionDecision(speed_hint=0,source=SIDE,obs_side=self.side_hint)
@@ -1162,15 +1492,17 @@ class Navigator:
                 why,angle=self._plan(now,False)
                 if angle is not None:
                     self.plan_angle=round(degrees(angle),1)
-                    speed={'HIGH':20,'MEDIUM':20,'LOW':20,'LOST':20}[self.confidence]
-                    if abs(angle)>(.16 if self.turning else .48) or why in ('ADJUST','SEARCH'):
+                    speed={'HIGH':19,'MEDIUM':16,'LOW':14,'LOST':13}[self.confidence]
+                    if abs(angle)>(.16 if self.turning else .48) or why in ('ADJUST','SEARCH','REALIGN'):
                         if self.pivot_origin is None:
                             self.pivot_origin=(now,self.raw[:2].copy())
                         self.turning=True
                         self.proposal='MAP_TURN'
                         self.stage='TURN' if why=='OK' else why
-                        if n.front<260 or why!='OK':
-                            speed=min(speed,19)
+                        if why=='REALIGN':
+                            speed=18
+                        elif n.front<260 or why!='OK':
+                            speed=min(speed,15)
                         cmd=VisionDecision(speed_hint=speed,line_offset=round(clip(degrees(angle)/2,83)),source=MAP_TURN)
                     elif self.turning:
                         self.turning=False
@@ -1192,10 +1524,13 @@ class Navigator:
             _,angle=self._plan(now,True)
             self.plan_angle=round(degrees(angle),1) if angle is not None else None
             self.goal=None
+        if cmd.source in (MAP_DRIVE,MAP_TURN) and self.segment is None:
+            self.segment=self.path
+            self.segment_yaw=0.
         if cmd.source!=MAP_TURN:
             self.turning=False
         self.block_reason=why
-        self.strategy={'map':dict(state='ACTIVE' if self.proposal in ('MAP','MAP_TURN') else 'BLOCKED',reason=why)}
+        self.strategy={'map':dict(state='ACTIVE' if self.proposal in ('MAP','MAP_TURN','REALIGN') else 'BLOCKED',reason=why)}
         return cmd
 
     def snapshot(self, now=None, trace=False):
@@ -1205,13 +1540,21 @@ class Navigator:
             valid = bool(n and 0<=now-self.received<.2 and not self.finished)
             inactive='STOP' if self.finished else 'NO_NAV'
             actual=('BRAKE' if not valid or not (n.pwm_l or n.pwm_r) else
-                    'GRAY' if n.phase==VERIFY or (n.window and n.mask) else
+                    'GRAY' if n.phase==VERIFY or (n.window and n.mask and n.recovery!=3) else
                     'LOCAL' if not n.active else
                     'TURN_R' if n.pwm_l>0>n.pwm_r else 'TURN_L' if n.pwm_r>0>n.pwm_l else 'DRIVE')
-            data = dict(confidence=self.confidence if valid else 'LOST',stage=self.stage if valid else inactive,
+            budget=dict(self.budget)
+            if n and n.recovery==3 and self.window is not None:
+                budget.update(ms=max(0,round(5000-1000*(now-self.window))),
+                              mm=max(0,325-(3000-budget.get('mm',3000))),
+                              deg=round(degrees(max(0,560-n.scan)/self.geo.pivot_track),1))
+            data = dict(direction=self._direction(),peak_mm=self.peak,path_mm=round(self.path),
+                hypotheses=list(self.hypotheses) if now-self.curve_at<.45 else [],
+                curve_votes=self.curve_votes,correction=self.correction,last_fix=self.last_fix,
+                confidence=self.confidence if valid else 'LOST',stage=self.stage if valid else inactive,
                 pivot_denial=self.pivot_denial if valid else None,
                 permissions=dict(self.motion) if valid else {},side_basis=self.side_basis,
-                plan_angle=self.plan_angle if valid else None,actual=actual,budget=dict(self.budget),
+                plan_angle=self.plan_angle if valid else None,actual=actual,budget=budget,
                 last_action=self.last_action,
                 plan=[xy(self.pose),self.target] if valid and self.target else [],
                 projected=self.projected,finish_hint=bool(n and self.bar_ms is not None and 0<=n.ms-self.bar_ms<800),

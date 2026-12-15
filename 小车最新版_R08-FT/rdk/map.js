@@ -16,14 +16,14 @@ const legend={
   base:['原始图案','#647772'],line:['标准赛道','#142e32'],raw:['纯编码器','#be7c30'],
   fused:['融合位置 · 虚线为推算','#146fd2'],seen:['相机观测','#08a57b'],memory:['短时记忆','#9656cf'],
   obstacles:['障碍 · 橙色为估计','#d3453e'],target:['回线参考','#e6af08'],scan:['定向转角 / 历史扫描','#1aaebf'],
-  uncertainty:['估计范围','#87acd2']
+  candidates:['正反向候选','#865adc'],uncertainty:['估计范围','#87acd2']
 }
 let course, local=false, current, replay=false, rows=[], playing=false, paused=false, clear=0, generation=0
 const colors=key=>legend[key][1]
 const visible=key=>$('show-'+key).checked
 for(const [id,[name,color]] of Object.entries(legend)){
   const l=document.createElement('label'),c=document.createElement('input')
-  c.type='checkbox';c.id='show-'+id;c.style.accentColor=color;c.checked=true;c.onchange=()=>{draw();$('sideList').hidden=!visible('obstacles')||!current?.obstacles?.some(o=>o.track)}
+  c.type='checkbox';c.id='show-'+id;c.style.accentColor=color;c.checked=id!=='candidates';c.onchange=()=>{draw();$('sideList').hidden=!visible('obstacles')||!current?.obstacles?.some(o=>o.track)}
   l.append(c,name);$('layers').append(l)
 }
 const bg=new Image()
@@ -93,6 +93,17 @@ function draw(){
     }
     flush()
   }
+  if(n.last_fix&&!located(n)){
+    dot(n.last_fix,6/z,'#1365b8')
+    if(fixed)path([n.last_fix,pose],'#bb6906',1,[3,5])
+  }
+  if(visible('candidates'))for(const h of n.hypotheses||[]){
+    const [x,y,deg]=h.pose,t=deg*Math.PI/180,c=h.sign>0?'#865adc':'#c63e56'
+    dot([x,y],4/z,c)
+    path([[x,y],[x+160*Math.cos(t),y+160*Math.sin(t)]],c,3)
+    cx.fillStyle=c;cx.font='bold '+12/z+'px sans-serif'
+    cx.fillText(h.sign>0?'正':'逆',x+6/z,y-6/z)
+  }
   if(!fixed){drawObstacles();return}
   const p=pose.slice(0,2)
   if(visible('uncertainty'))dot(p,n.error,'#1682ff30')
@@ -115,6 +126,7 @@ const states={WAIT:'待发车',DRIVING:'行驶中',TRACK:'灰度循迹',PROBE:'�
 const phases={WAIT:'待发车',FOLLOW:'循迹',CHECK:'复核障碍',SCAN:'扫描障碍',TURN_OUT:'向外绕行',SHIFT_OUT:'向外移位',ALIGN:'对正黑线',PASS:'通过障碍',TURN_IN:'转回赛道',REJOIN:'搜索回线',STOPPED:'已停止',VERIFY:'回线验线',RESCUE:'丢线救援'}
 const reasons={WAIT:'制动复测',LEFT:'左侧净空不足',RIGHT:'右侧净空不足',FRONT:'前方净空不足',SETTLE:'分段刹停复测',IDLE:'空闲',STALE:'视觉帧过期',INVALID:'无有效引导',CONFIRM:'等待连续帧确认',DRIVING:'正在引导',GRAY:'灰度检出黑线',BLOCKED:'引导受阻',LOCKED:'已锁定'}
 Object.assign(codes,{
+  REALIGN:'逆行纠向',REALIGN_LIMIT:'纠向超出预算',ALIGN_WAIT:'等待灰度验线',
   SWEEP_BLOCKED:'旋转范围有障碍',REAR:'近期车尾通路不足',BORDER:'接近场地边界',SCAN_CONFIRM:'本次扫描复核',
   HIGH:'高',MEDIUM:'中',LOW:'低',IDLE:'未求援',PREPARE:'只预规划，未授权',REPLAN:'重选目标',TURN:'定向转向',DRIVE:'差速前进',
   TURN_R:'原地右转',TURN_L:'原地左转',BRAKE:'制动',GRAY:'灰度接管',FRONT:'前方受阻，等候复测',RANGE_WAIT:'距离不足，制动复测',
@@ -163,7 +175,14 @@ function render(n,v={},s={},logs=[]){
   put('quality',(({FIX:'融合定位',DR:'里程推算 · 虚线',FROZEN:'位置冻结',UNKNOWN:'未定位'})[n.quality]||'历史记录')+' · '+(n.calibrated?'相机已标定':'相机未核验'))
   put('time',n.ms?'T + '+((n.run_ms??n.ms)/1000).toFixed(2)+' s':n.ended||s.stopped?'已停车':'待发车')
   const fixed=estimated(n)
-  paint('stats',{'轴心 X / Y · mm':fixed?n.pose.slice(0,2).join(' / '):'—','航向 · 右为 0°':fixed?n.pose[2]+'°':'—','预计误差尺度':fixed?n.error+' mm':'—','视觉横向修正':n.delta==null?'—':n.delta+' mm','视觉匹配 / 地标':(n.matches||0)+' / '+(n.landmarks||0),'已确认 / 候选':(n.obstacles||[]).filter(a=>a.confirmed).length+' / '+(n.obstacles||[]).filter(a=>!a.confirmed).length})
+  const fix=n.correction
+  paint('stats',{
+    '行驶方向':({FORWARD:'正向',SUSPECT:'疑似逆行',REVERSE:'逆向',UNKNOWN:'方向待确认'})[n.direction]||'未记录',
+    '当前 / 最远进度 · mm':n.peak_mm==null?'—':(10*n.progress)+' / '+n.peak_mm,
+    '轮程 · mm':n.path_mm??'—',
+    '正反候选 · 分数越低越好':(n.hypotheses||[]).map(h=>(h.sign>0?'正 ':'逆 ')+h.score).join(' / ')||'—',
+    '最近定位事件':fix?(fix.reason==='CURVE'?'曲线修正 ':'拒绝跳变 ')+fix.mm+' mm / '+fix.deg+'°':'—',
+    '轴心 X / Y · mm':fixed?n.pose.slice(0,2).join(' / '):'—','航向 · 右为 0°':fixed?n.pose[2]+'°':'—','预计误差尺度':fixed?n.error+' mm':'—','视觉横向修正':n.delta==null?'—':n.delta+' mm','视觉匹配 / 地标':(n.matches||0)+' / '+(n.landmarks||0),'已确认 / 候选':(n.obstacles||[]).filter(a=>a.confirmed).length+' / '+(n.obstacles||[]).filter(a=>!a.confirmed).length})
   const obstacles=(n.obstacles||[]).filter(o=>o.track)
   $('sideList').hidden=!obstacles.length||!visible('obstacles')
   put('sideList','沿行驶方向　'+obstacles.map((o,i)=>(i+1)+' 号 '+(o.side==='?'?'待判侧':sideLabel(o)+'侧')).join('　·　'))
@@ -185,6 +204,7 @@ function render(n,v={},s={},logs=[]){
     '左右轮 PWM 指令':n.ended||(!n.online&&s.stopped)?'已停车':n.online?n.pwm.map(a=>a/10+'%').join(' / '):s.fresh?s.pwm:'无新指令',
     '超声 L / F / R · mm':ranges||sonar,'授权 / 建议 / 实际控制':(n.allowed?'已授权':'未授权')+' · 建议 '+explain(n.proposal,control[n.proposal]?control:codes)+' · 实际 '+explain(owner,control),
     '救援阶段 / 定位可信度':explain(n.stage,{...codes,WAIT:'制动等待',VERIFY:'灰度验线'})+' · '+explain(n.confidence,{...codes,LOST:'失效'}),
+    '规划依据':n.recovery===3?'已授权纠向 · 仅旋转':n.proposal==='REALIGN'?'连续逆向匹配 · 等待核心板授权':n.target?'赛道目标点与超声净空':'—',
     '规划可行方向':Object.entries(n.permissions||{}).map(([k,v])=>({forward:'直行',left:'左弧',right:'右弧',turn_l:'左旋',turn_r:'右旋'})[k]+(v?' ✓':' ×')).join('  ')||'—',
     '目标 X / Y · mm':n.target?.join(' / ')||'—',
     '预计转角':n.plan_angle==null?'—':(n.plan_angle<0?'左 ':'右 ')+Math.abs(n.plan_angle)+'°',
@@ -247,7 +267,7 @@ async function show(i){
   shown=i
   $('seek').value=i
   const prefix=rows.slice(0,i+1)
-  const trail=prefix.filter(x=>estimated(x)&&x.raw&&(x.online||x.ended)).map(x=>[x.ms,...x.pose.slice(0,2),...x.raw,+!located(x)])
+  const trail=prefix.filter(x=>x.anchored&&x.pose&&x.raw&&(x.online||x.ended)).map(x=>[x.ms,...x.pose.slice(0,2),...x.raw,+!located(x)])
   const scan=prefix.filter(x=>estimated(x)&&(['SPIN','SWEEP'].includes(x.source)||(x.source==='MAP'&&x.pwm?.[0]*x.pwm?.[1]<0))).map(x=>[x.pose[2],x.source,...x.pose.slice(0,2)])
   render({...n,trail,scan},{},{},prefix.slice(-100).filter((x,i,a)=>x.event&&(!i||x.event!==a[i-1].event)).map(x=>({ts:Infinity,t:(x.t/1000).toFixed(1),line:x.event})))
   film.hidden=!decoded

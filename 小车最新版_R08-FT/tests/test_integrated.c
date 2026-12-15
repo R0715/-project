@@ -130,7 +130,7 @@ static void advance(uint32_t duration_ms)
         const ControlStatus snap = Control_Status();
         assert(snap.pwm_left == pwm_left && snap.pwm_right == pwm_right);
         if (snap.guide_active) {
-            assert(snap.state == DRIVING && snap.guide_allowed && !snap.black_mask);
+            assert(snap.state == DRIVING && snap.guide_allowed && (!snap.black_mask || (avoidance.realigning && vision.pivot)));
             assert(snap.guide_left * 10 == pwm_left && snap.guide_right * 10 == pwm_right);
             assert((pwm_left || pwm_right) && (snap.guide_sources & snap.guide_active) != 0u);
         }
@@ -328,14 +328,14 @@ static void test_bypass_rescue(void)
     assert(run_state == AVOIDANCE_ERROR && !motor_armed && !pwm_left && !pwm_right);
 
     reach_rescue();
-    advance(2000);
+    advance(5000);
     assert(run_state == AVOIDANCE_ERROR && !motor_armed);
     assert(!guide.sources && !guide.handoffs && !strcmp(avoidance.rescue_exit, "TIME"));
 
     start_bypass_rescue();
-    for (unsigned i = 0; i < 1700 && run_state == DRIVING; ++i)
+    for (unsigned i = 0; i < 6000 && run_state == DRIVING; ++i)
         publish((uint8_t)(102 + i), 0, VISION_MAP_DRIVE);
-    assert(simulated_ms - avoidance.phase_ms < 8000); /* distance, before time */
+    assert(simulated_ms - avoidance.phase_ms < MAP_LIMIT_MS); /* distance, before time */
     assert(run_state == AVOIDANCE_ERROR && avoidance.fault == AVOID_LINE_TIMEOUT);
     assert(!strcmp(avoidance.rescue_exit, "DISTANCE") && !guide.handoffs);
     publish(11, 0, VISION_MAP_DRIVE);
@@ -602,7 +602,7 @@ static void test_map_wait_and_limits(void)
     suggest(55,VISION_MAP_TURN,55);
     assert(!pwm_left && !pwm_right);
     suggest(56,VISION_MAP_TURN,55);
-    assert(pwm_left==150 && pwm_right==-150 && avoidance.attempts==1);
+    assert(pwm_left==190 && pwm_right==-190 && avoidance.attempts==1);
     set_range(PA6_SONAR_FRONT,PA6_SONAR_ECHO,160);
     next_reading(PA6_SONAR_FRONT);
     assert(!pwm_left && !pwm_right && run_state==DRIVING);
@@ -610,9 +610,9 @@ static void test_map_wait_and_limits(void)
     advance(400);
     suggest(57,VISION_MAP_DRIVE,0); suggest(58,VISION_MAP_DRIVE,0);
     assert(pwm_left>0 && pwm_right>0 && avoidance.phase_ms==start && avoidance.attempts==2);
-    for (int i=0;i<250 && pwm_left;i++) suggest((uint8_t)(59+i),VISION_MAP_DRIVE,0);
-    assert(!pwm_left && !pwm_right && vision.reason==GUIDE_SETTLE && avoidance.rescue_twice>=240);
-    avoidance.rescue_turn=599;
+    for (int i=0;i<550 && pwm_left;i++) suggest((uint8_t)(59+i),VISION_MAP_DRIVE,0);
+    assert(!pwm_left && !pwm_right && vision.reason==GUIDE_SETTLE && avoidance.rescue_twice>=600);
+    avoidance.rescue_turn=MAP_TURN_MM-1;
     count_left+=12;
     advance(5);
     assert(!motor_armed && !strcmp(avoidance.rescue_exit,"SCAN_LIMIT"));
@@ -621,7 +621,7 @@ static void test_map_wait_and_limits(void)
     advance(350);
     hold_frame(1); hold_frame(2); hold_frame(3);
     assert(avoidance.ordinary_search && avoidance.extended_search && !pwm_left && !pwm_right);
-    advance(10000);
+    advance(MAP_LIMIT_MS);
     assert(!motor_armed && !strcmp(avoidance.rescue_exit,"TIME"));
 }
 
@@ -719,7 +719,7 @@ static void test_navigation_commands(void)
     center_line();advance(500);
     assert(guide.handoffs==1 && completed_bypasses==1);
     start_bypass_rescue();
-    advance(10100);
+    advance(MAP_LIMIT_MS+100);
     assert(!motor_armed && !strcmp(avoidance.rescue_exit,"TIME"));
 }
 
@@ -841,8 +841,56 @@ static void test_repeated_loss(void)
     assert(run_state==DRIVING && !finish_pending);
 }
 
+static void realign_request(uint8_t seq)
+{
+    camera.has_received = true;
+    camera.last_rx_ms = simulated_ms;
+    camera.latest = (VisionDecision){.flags=VISION_REALIGN,.seq=seq,.line_offset=127};
+    advance(40);
+}
+
+static void test_realign(void)
+{
+    start_tracking();
+    advance(1800);
+    set_range(PA6_SONAR_LEFT,PA6_SONAR_ECHO,205);
+    next_reading(PA6_SONAR_LEFT);
+    realign_request(251); realign_request(252);
+    assert(!realign.used);
+    set_range(PA6_SONAR_LEFT,PA6_SONAR_CLEAR,4000);
+    advance(500);
+    realign_request(1); realign_request(1);
+    assert(!realign.used);
+    realign_request(2);
+    assert(avoidance.realigning && !pwm_left && !pwm_right);
+    advance(240);
+    suggest(3,VISION_MAP_DRIVE,0); suggest(4,VISION_MAP_DRIVE,0);
+    assert(!pwm_left && !pwm_right);
+    advance(150);
+    simulate_motion=true;
+    suggest(5,VISION_MAP_TURN,24); suggest(6,VISION_MAP_TURN,24);
+    assert(pwm_left>0 && pwm_right<0);
+    set_gray(0,0);
+    for (unsigned i=0;i<160 && avoidance.rescue_turn<420;i++) {
+        suggest((uint8_t)(7+i),VISION_MAP_TURN,24);
+        advance(10);
+    }
+    assert(avoidance.left_origin && avoidance.rescue_turn>=420);
+    center_line(); advance(5);
+    assert(!guide.allowed && !pwm_left && !pwm_right);
+    advance(600);
+    assert(run_state==DRIVING && avoidance.phase==AVOID_FOLLOW && !completed_bypasses);
+    realign_request(220); realign_request(221);
+    assert(!avoidance.realigning);
+    start_tracking(); advance(1800);
+    realign_request(1); realign_request(2);
+    advance(5100);
+    assert(!motor_armed && !strcmp(avoidance.rescue_exit,"REALIGN_LIMIT"));
+}
+
 int main(void)
 {
+    test_realign();
     test_map_wait_and_limits();
     test_stable_profile();
     test_repeated_loss();

@@ -124,7 +124,7 @@ typedef struct {
     bool has_follow_pose;
     bool post_bypass;
     bool post_bypass_side_clear;
-    bool extended_search, ordinary_search;
+    bool extended_search, ordinary_search, realigning, left_origin;
     int8_t visual_bypass; /* Fresh CHECK or confirmation scan hint. Never triggers CHECK. */
     bool visual_used;
     uint16_t rescue_twice;

@@ -34,8 +34,13 @@ class DashboardTest(unittest.TestCase):
 #undef main
 int main(int argc, char **argv) {
     assert(argc == 2);
-    if (!strcmp(argv[1], "loop")) {
-        reach_rescue();
+    const int reverse = !strcmp(argv[1], "reverse");
+    if (reverse || !strcmp(argv[1], "loop")) {
+        if (reverse) {
+            start_tracking();
+            advance(1800);
+            simulate_motion=true;
+        } else reach_rescue();
         for (unsigned i=0; i<200; ++i) {
             ControlStatus snap=Control_Status();
             print_trace=true;
@@ -50,6 +55,13 @@ int main(int argc, char **argv) {
                 .line_offset=(int8_t)b[4],.flags=b[5],.seq=b[6]};
             camera.last_rx_ms=simulated_ms;
             camera.has_received=true;
+            if (reverse) {
+                if (!avoidance.realigning || avoidance.rescue_turn<30 || avoidance.rescue_turn>=430)
+                    center_line();
+                else set_gray(0,0);
+                advance(40);
+                continue;
+            }
             if (b[8]==1) center_line();
             if (b[8]==2) set_gray(CH5_A,(1u<<10)|CH4_B);
             if (!b[8]) set_gray(0,0);
@@ -60,7 +72,7 @@ int main(int argc, char **argv) {
     print_trace = true;
     reach_rescue();
     if (!strcmp(argv[1], "timeout")) {
-        advance(4100);
+        advance(5100);
     } else {
         if (strcmp(argv[1], "gray")) {
             for (unsigned i = 100; i < 130; ++i) publish((uint8_t)i, -31, VISION_MAP_DRIVE);
@@ -95,6 +107,56 @@ int main(int argc, char **argv) {
         self.assertTrue(dash.navigator.anchored)
         episode, = analyze(rows)
         return snapshots, json.loads(dash.get_telemetry_json())["stm32"], episode
+
+    def test_reverse_round_trip(self):
+        from navigation import LINE, tangent, wrap
+        from uart_proto import REALIGN, VisionDecision
+        nav=Navigator('live')
+        sender=VisionUartSender('none')
+        actions=set()
+        j=320
+        with subprocess.Popen([str(self.trace),'reverse'],stdin=subprocess.PIPE,stdout=subprocess.PIPE) as car:
+            with patch('navigation.time.monotonic') as clock:
+                for data in car.stdout:
+                    line=data.decode().strip()
+                    v=Nav.parse(line)
+                    self.assertIsNotNone(v,line)
+                    t=v.ms/1000
+                    clock.return_value=t
+                    if nav.nav is None:
+                        nav.receive(line,t)
+                        head=wrap(tangent(j)+math.pi)
+                        nav.anchored=nav.reverse_seen=nav.geo.calibrated=True
+                        nav.pose=np.r_[LINE[j]-71*arrow(head),head]
+                        nav.raw=nav.pose.copy()
+                        nav.sign=-1
+                        nav.progress,nav.station,nav.seen=j,j*10.,20
+                        nav.votes=10
+                        nav.curve_votes,nav.curve_sign,nav.streak=8,-1,6
+                        nav.curve_at=nav.last_frame=t
+                        nav.curve_path=0.
+                        rear=nav.pose.copy()
+                        rear[:2]-=180*arrow(head)
+                        nav.clear.append((t-.5,rear))
+                        nav.error=35.
+                        car.stdin.write(sender.send(VisionDecision(speed_hint=0))+b"\0")
+                        car.stdin.flush()
+                        continue
+                    nav.on_report(sender,line)
+                    if v.hands:
+                        break
+                    tx=nav.last_tx[0]
+                    if tx[5]:
+                        actions.add(tx[5])
+                    if tx[5]==MAP_TURN:
+                        self.assertTrue(v.allowed and v.recovery==3)
+                    car.stdin.write(tx+b'\0')
+                    car.stdin.flush()
+            self.assertEqual(car.wait(timeout=3),0)
+        self.assertIn(REALIGN,actions)
+        self.assertIn(MAP_TURN,actions)
+        self.assertNotIn(MAP_DRIVE,actions)
+        self.assertEqual((v.hands,v.phase,nav.sign),(1,0,1),nav.block_reason)
 
     def test_map_round_trip(self):
         # Replay a large heading error (233430) at the start of a simulated

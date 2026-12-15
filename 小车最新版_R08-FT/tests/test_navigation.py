@@ -223,7 +223,7 @@ class Navigation(unittest.TestCase):
             self.assertEqual(sender.send.call_count,1)
         n.receive('BUDGET 2500 120 147 3 1',1.41)
         s=n.snapshot(1.42)
-        self.assertEqual(s['budget'],dict(ms=7500,mm=580,deg=176.6,attempts=3,extended=True))
+        self.assertEqual(s['budget'],dict(ms=27500,mm=2880,deg=878.1,attempts=3,extended=True))
         self.assertEqual((s['actual'],s['stage']),('BRAKE','WAIT'))
         json.dumps(s,allow_nan=False)
 
@@ -514,7 +514,9 @@ class Navigation(unittest.TestCase):
         self.assertIsNone(n._map_offset())
         for i in range(1,26):
             n.receive(report(2400+i*40,2070+i*55,2090+i*56,24),2.4+.04*i)
-        self.assertTrue(n.fixed())
+        # A gap followed by straight gray samples cannot prove orientation.
+        self.assertFalse(n.fixed())
+        self.assertTrue(n.relock_pending)
         trail=n.snapshot(3.4,True)['trail']
         self.assertIn(1,[p[5] for p in trail])
         frozen=n.snapshot(5.,True)
