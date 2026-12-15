@@ -7,8 +7,11 @@ import sys
 import tempfile
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'rdk'))
-from navigation import Navigator, Nav, LINE, tangent, arrow, wrap, relative
-from uart_proto import REALIGN, VisionDecision, pack_vision_frame, unpack_vision_frame
+from navigation import (
+    Navigator, Nav, LINE, tangent, arrow, wrap, relative,
+    ALLOW_S_SEARCH, S_SEARCH_DELAY, S_SEARCH_MAX_MM,
+)
+from uart_proto import REALIGN, MAP_DRIVE, MAP_TURN, VisionDecision, pack_vision_frame, unpack_vision_frame
 from calibrate_odometry import fit
 
 
@@ -111,3 +114,91 @@ class Map4(unittest.TestCase):
         n.error=35.
         self.assertFalse(n._request_ready(1.0))
         self.assertEqual(n.command(1.0).source, 0)
+
+    def _rescue_nav(self, mode='live', disable=(), ranges=(900, 900, 900),
+                    heading_offset=0.0, lateral_offset=200.0):
+        n = Navigator(mode, disable=disable)
+        j = 200
+        head = wrap(tangent(j) + heading_offset)
+        pos = LINE[j] + lateral_offset * arrow(tangent(j) + math.pi / 2)
+        n.anchored = True
+        n.progress, n.station, n.seen = j, j * 10., 20
+        n.pose = np.r_[pos, head]
+        n.raw = n.pose.copy()
+        n.error = 520.  # Primary MAP fails with UNLOCALIZED
+        n.good_nav = 10
+        n.window = 0.5
+        n.received = 1.0
+        n.nav = Nav(5000, 0, 0, 0, 11, 0, 1, 0, 0, 0, 0, 0, 0, *ranges)
+        return n
+
+    def test_s_search_activates_after_delay_and_waves(self):
+        self.assertTrue(ALLOW_S_SEARCH)
+        n = self._rescue_nav(lateral_offset=180.0)
+        # Before S_SEARCH_DELAY, holds as UNLOCALIZED (preserves primary MAP semantics)
+        cmd0 = n.command(1.0)
+        self.assertEqual(cmd0.source, 0)
+        self.assertEqual(n.block_reason, 'UNLOCALIZED')
+        # After S_SEARCH_DELAY, S_SEARCH kicks in with global target and MAP_DRIVE
+        t1 = 1.0 + S_SEARCH_DELAY + 0.05
+        n.received = t1
+        cmd1 = n.command(t1)
+        self.assertEqual(cmd1.source, MAP_DRIVE)
+        self.assertEqual(cmd1.speed_hint, 19)
+        self.assertEqual(n.stage, 'S_SEARCH')
+        self.assertIsNotNone(n.target)
+        self.assertLess(cmd1.line_offset, 0)  # Biased left toward global track
+        # When pose is near LINE (e.g. parallel drift), S-wave swings both left and right
+        n2 = self._rescue_nav(lateral_offset=0.0)
+        n2.s_fail_since = 0.0
+        n2.s_start = t1
+        n2.received = t1
+        offs = []
+        for s in (0.0, 90.0, 180.0, 270.0):
+            n2.s_travel = s
+            n2.segment = None
+            n2.settle_until = -1.
+            c = n2.command(t1)
+            self.assertEqual(c.source, MAP_DRIVE)
+            self.assertLessEqual(abs(c.line_offset), 62)
+            offs.append(c.line_offset)
+        self.assertTrue(any(o < 0 for o in offs) and any(o > 0 for o in offs), offs)
+
+    def test_s_search_pivots_toward_track_when_facing_away(self):
+        # Placed 320 mm right of track, facing perpendicular away (+pi/2)
+        n = self._rescue_nav(lateral_offset=320.0, heading_offset=math.pi / 2)
+        n.s_fail_since = 0.0
+        n.received = 1.0
+        cmd = n.command(1.0)
+        self.assertEqual(cmd.source, MAP_TURN)
+        self.assertEqual(n.stage, 'S_SEARCH')
+        self.assertLess(cmd.line_offset, 0)  # Track is to the left -> pivot left
+
+    def test_s_search_respects_sonar_and_guards(self):
+        # 1. Blocked ultrasonic holds safely
+        n = self._rescue_nav(ranges=(150, 150, 150))
+        n.s_fail_since = 0.0
+        self.assertEqual(n.command(1.0).source, 0)
+        # 2. Observe mode never commands
+        n_obs = self._rescue_nav(mode='observe')
+        n_obs.s_fail_since = 0.0
+        self.assertEqual(n_obs.command(1.0).source, 0)
+        # 3. Disabled via s_search or map
+        for dis in (('s_search',), ('map',)):
+            n_dis = self._rescue_nav(disable=dis)
+            n_dis.s_fail_since = 0.0
+            self.assertEqual(n_dis.command(1.0).source, 0)
+        # 4. Travel budget cap
+        n_cap = self._rescue_nav()
+        n_cap.s_fail_since = 0.0
+        n_cap.s_travel = S_SEARCH_MAX_MM
+        self.assertEqual(n_cap.command(1.0).source, 0)
+        # 5. Side sonar < 205 mm prevents turning into that side
+        n_side = self._rescue_nav(ranges=(190, 500, 900), lateral_offset=200.0)
+        n_side.s_fail_since = 0.0
+        n_side.s_start = 1.0
+        n_side.s_sign = -1
+        n_side.s_travel = 90.0  # Would normally swing left
+        cmd = n_side.command(1.0)
+        self.assertEqual(cmd.source, MAP_DRIVE)
+        self.assertGreaterEqual(cmd.line_offset, 0)

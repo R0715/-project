@@ -26,6 +26,10 @@ SOURCES = {0:'LOCAL', 1:'LIVE', 2:'MEM', 4:'MAP', 8:'SWEEP', 16:'SPIN'}
 FOLLOW, CHECK, SCAN, TURN_OUT, VERIFY, RESCUE = 0, 1, 2, 3, 10, 11
 # Temporarily disabled per user request: never request a U-turn (REALIGN) from STM32.
 ALLOW_REALIGN = False
+# Fallback S-wave search when primary MAP rescue fails to find a valid target.
+ALLOW_S_SEARCH = True
+S_SEARCH_DELAY = 0.45
+S_SEARCH_MAX_MM = 1200.0
 
 
 @dataclass(frozen=True)
@@ -248,6 +252,10 @@ class Navigator:
             self.last_action = None
             self.budget = {}
             self.weak_travel = self.blind_turn = 0.
+            self.s_fail_since = None
+            self.s_start = None
+            self.s_travel = 0.
+            self.s_sign = 1
             self.motion = {}
             self.confidence = 'LOST'
             self.stage = 'IDLE'
@@ -528,6 +536,8 @@ class Navigator:
                         self.weak_travel += (abs(dl)+abs(dr))/2
                         if self.confidence=='LOST':
                             self.blind_turn += abs(degrees(turn))
+                    if self.window is not None and self.stage == 'S_SEARCH':
+                        self.s_travel += (abs(dl)+abs(dr))/2
                     self.path += (abs(dl)+abs(dr))/2
                     move(self.pose,ds,turn)
                     move(self.raw,ds,turn)
@@ -568,6 +578,9 @@ class Navigator:
             if n.window and self.window is None:
                 self.window = now
                 self.weak_travel = self.blind_turn = 0.
+                self.s_fail_since = self.s_start = None
+                self.s_travel = 0.
+                self.s_sign = 1
                 self.last_action = None
                 self.scan_angles.clear()
                 self.detail.update(retries=0,result=None,last_denial=None)
@@ -580,10 +593,13 @@ class Navigator:
             elif not n.window or not n.allowed:
                 self.goal = None
                 self.turning = False
+                self.s_fail_since = None
                 if n.phase!=VERIFY and not n.window:
                     if self.window is not None and n.phase==FOLLOW and not n.recovery:
                         self.detail['result']='HANDOFF' if n.hands>self.noted_hands else 'GRAY_OK'
                     self.window = None
+                    self.s_start = None
+                    self.s_travel = 0.
             if n.active==4:
                 self.last_action=dict(ms=n.ms,pwm=[n.pwm_l,n.pwm_r],enc=[n.l,n.r])
             if n.phase==VERIFY and self.window is not None:
@@ -1390,7 +1406,9 @@ class Navigator:
             return 'SETTLE',None
         if not preview and self.segment is not None:
             distance=self.path-self.segment
-            if distance>=(110 if self.confidence=='HIGH' else 65) or self.segment_yaw>=.89:
+            seg_limit=160 if self.s_start is not None else (110 if self.confidence=='HIGH' else 65)
+            yaw_limit=1.1 if self.s_start is not None else .89
+            if distance>=seg_limit or self.segment_yaw>=yaw_limit:
                 self.segment=self.goal=None
                 self.settle_until=now+.16
                 return 'SETTLE',None
@@ -1461,6 +1479,80 @@ class Navigator:
                 return 'ADJUST',clip(delta,.32)
         return self.map_reason,None
 
+    def _s_bearing(self):
+        """Estimate heading angle (rad, +right) toward the track or mat interior."""
+        if not self.anchored:
+            return 0.0, None
+        x, y = self.pose[:2]
+        if x < 220 or x > 5980 or y < 220 or y > 1780:
+            center = np.array([clip(x - 3100., 2600.) + 3100., clip(y - 1000., 600.) + 1000.])
+            r, f = relative(self.pose, center)
+            return atan2(r, f), xy(center)
+        j, dist = nearest(self.pose[:2], self.progress, back=40, ahead=120)
+        if dist > 600:
+            dists = np.linalg.norm(LINE - self.pose[:2], axis=1)
+            j = int(dists.argmin())
+            dist = float(dists[j])
+        target_idx = j if dist > 250 else min(len(LINE) - 1, j + 15)
+        pt = LINE[target_idx]
+        r, f = relative(self.pose, pt)
+        return atan2(r, f), xy(pt)
+
+    def _s_search(self, now):
+        """Fallback S-wave search when primary MAP rescue fails to find a target."""
+        n = self.nav
+        if (not ALLOW_S_SEARCH or 's_search' in self.disabled
+                or self.s_travel >= S_SEARCH_MAX_MM or not n or n.recovery == 3):
+            return None
+        drive_ok = n.front > 230 and min(n.left, n.right) >= 180 and now - self.last_block >= .12
+        pivot_ok = n.front >= 180 and min(n.left, n.right) >= 200 and now - self.last_block >= .12
+        base_angle, target_pt = self._s_bearing()
+        if self.s_start is None:
+            self.s_start = now
+            self.s_sign = 1 if base_angle >= 0 else -1
+        if self.anchored and abs(base_angle) > 1.15 and pivot_ok:
+            need_side = n.right if base_angle > 0 else n.left
+            if need_side >= 225:
+                ang = clip(base_angle, 0.85)
+                if self.pivot_origin is None:
+                    self.pivot_origin = (now, self.raw[:2].copy())
+                self.turning = True
+                self.target = target_pt
+                self.plan_angle = round(degrees(ang), 1)
+                return 'MAP_TURN', VisionDecision(
+                    speed_hint=18, line_offset=round(clip(degrees(ang) / 2, 83)), source=MAP_TURN)
+        if not drive_ok:
+            if not pivot_ok:
+                return None
+            turn_right = n.right >= n.left
+            if (n.right if turn_right else n.left) < 225:
+                turn_right = not turn_right
+                if (n.right if turn_right else n.left) < 225:
+                    return None
+            ang = 0.52 if turn_right else -0.52
+            if self.pivot_origin is None:
+                self.pivot_origin = (now, self.raw[:2].copy())
+            self.turning = True
+            self.target = target_pt
+            self.plan_angle = round(degrees(ang), 1)
+            return 'MAP_TURN', VisionDecision(
+                speed_hint=16, line_offset=round(clip(degrees(ang) / 2, 83)), source=MAP_TURN)
+        phase = 2 * pi * (self.s_travel / 360.0 + (now - self.s_start) / 6.0)
+        raw_off = 110.0 * clip(base_angle, 0.55) + self.s_sign * 52.0 * sin(phase)
+        if n.left < 280:
+            raw_off += 25.0
+        if n.right < 280:
+            raw_off -= 25.0
+        raw_off = clip(raw_off, 62.0)
+        if n.left < 205 and raw_off < 0:
+            raw_off = 0.0
+        if n.right < 205 and raw_off > 0:
+            raw_off = 0.0
+        self.pivot_origin = None
+        self.target = target_pt
+        self.plan_angle = round(degrees(clip(base_angle, 0.55)), 1)
+        return 'MAP', VisionDecision(speed_hint=19, line_offset=round(raw_off), source=MAP_DRIVE)
+
     def command(self,now):
         n = self.nav
         cmd = VisionDecision(speed_hint=0)
@@ -1495,6 +1587,7 @@ class Navigator:
             else:
                 why,angle=self._plan(now,False)
                 if angle is not None:
+                    self.s_fail_since=self.s_start=None
                     self.plan_angle=round(degrees(angle),1)
                     speed={'HIGH':19,'MEDIUM':16,'LOW':14,'LOST':13}[self.confidence]
                     if abs(angle)>(.16 if self.turning else .48) or why in ('ADJUST','SEARCH','REALIGN'):
@@ -1518,6 +1611,14 @@ class Navigator:
                         self.proposal='MAP'
                         self.stage='DRIVE'
                         cmd=VisionDecision(speed_hint=speed,line_offset=round(clip(145*angle,100)),source=MAP_DRIVE)
+                elif why not in ('SETTLE','RANGE_WAIT','ALIGN_WAIT','DISABLED') and n.recovery!=3:
+                    if self.s_fail_since is None:
+                        self.s_fail_since=now
+                    if now-self.s_fail_since>=S_SEARCH_DELAY:
+                        fb=self._s_search(now)
+                        if fb is not None:
+                            self.proposal,cmd=fb
+                            self.stage=why='S_SEARCH'
             if self.proposal=='HOLD' and why!='NO_TARGET':
                 self.stage='WAIT'
         elif self.window is not None and (n.phase==VERIFY or n.mask):
